@@ -1,0 +1,325 @@
+// The desktop host owns the simulation. A guest only sends orders for its assigned seat.
+use crate::{game::*, trade::Exchange};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::{
+    io::{self, Read, Write},
+    net::{Shutdown, SocketAddr, TcpListener, TcpStream, UdpSocket},
+    sync::mpsc::{self, Receiver, SyncSender},
+    thread,
+    time::Duration,
+};
+pub const PORT: u16 = 5175;
+#[derive(Serialize, Deserialize)]
+pub struct OrderMsg(pub String, pub usize, pub usize);
+#[derive(Deserialize)]
+pub struct State {
+    pub market: Exchange,
+    pub difficulty: usize,
+    pub eras: bool,
+    pub seat: usize,
+    pub realms: Vec<Realm>,
+    pub steps: u64,
+    pub speed: usize,
+    pub paused: bool,
+    pub winner: usize,
+    pub humans: Vec<bool>,
+    pub tiles: Vec<usize>,
+    pub runs: Option<Vec<(usize, usize)>>,
+    pub fresh: bool,
+    pub rejected: bool,
+}
+struct Wire {
+    tx: SyncSender<Vec<u8>>,
+    rx: Receiver<Vec<u8>>,
+    control: TcpStream,
+}
+impl Drop for Wire {
+    fn drop(&mut self) {
+        let _ = self.control.shutdown(Shutdown::Both);
+    }
+}
+impl Wire {
+    fn open(socket: TcpStream, max: usize) -> io::Result<Self> {
+        socket.set_nodelay(true)?;
+        socket.set_write_timeout(Some(Duration::from_secs(4)))?;
+        socket.set_read_timeout(Some(Duration::from_secs(15)))?;
+        let mut input = socket.try_clone()?;
+        let mut output = socket.try_clone()?;
+        let (incoming, rx) = mpsc::sync_channel(64);
+        let (tx, outgoing) = mpsc::sync_channel::<Vec<u8>>(64);
+        thread::spawn(move || {
+            let mut length = [0; 4];
+            while input.read_exact(&mut length).is_ok() {
+                let n = u32::from_be_bytes(length) as usize;
+                if n > max {
+                    break;
+                }
+                let mut data = vec![0; n];
+                if input.read_exact(&mut data).is_err() || incoming.send(data).is_err() {
+                    break;
+                }
+            }
+        });
+        thread::spawn(move || {
+            for data in outgoing {
+                if output
+                    .write_all(&(data.len() as u32).to_be_bytes())
+                    .and_then(|_| output.write_all(&data))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        Ok(Self {
+            tx,
+            rx,
+            control: socket,
+        })
+    }
+}
+struct Guest {
+    wire: Wire,
+    fresh: bool,
+    rejected: bool,
+}
+pub struct Host {
+    listener: TcpListener,
+    guests: Vec<Option<Guest>>,
+    pub address: String,
+}
+impl Host {
+    pub fn bind(port: u16) -> io::Result<Self> {
+        let listener = TcpListener::bind(("0.0.0.0", port))?;
+        listener.set_nonblocking(true)?;
+        let address = UdpSocket::bind("0.0.0.0:0")
+            .and_then(|s| {
+                s.connect("192.0.2.1:9")?;
+                s.local_addr()
+            })
+            .map(|a| a.ip().to_string())
+            .unwrap_or("Use LAN IP".into());
+        Ok(Self {
+            listener,
+            guests: (0..=N).map(|_| None).collect(),
+            address,
+        })
+    }
+    pub fn poll(&mut self, g: &mut Game, human: &mut [bool], market: &mut Exchange) {
+        if let Ok((socket, _)) = self.listener.accept() {
+            if let Some(i) = (2..=N).find(|&i| self.guests[i].is_none() && g.realms[i].area > 0) {
+                if let Ok(wire) = Wire::open(socket, 4096) {
+                    self.guests[i] = Some(Guest {
+                        wire,
+                        fresh: true,
+                        rejected: false,
+                    });
+                    human[i] = true
+                }
+            }
+        }
+        for i in 2..=N {
+            if let Some(peer) = &mut self.guests[i] {
+                for packet in peer.wire.rx.try_iter().take(32) {
+                    if let Ok(OrderMsg(key, a, b)) = serde_json::from_slice(&packet) {
+                        if key != "ping"
+                            && (g.winner > 0 || !market.command(g, human, i, &key, a, b))
+                        {
+                            peer.rejected = true
+                        }
+                    }
+                }
+            }
+        }
+    }
+    pub fn publish(
+        &mut self,
+        g: &Game,
+        human: &mut [bool],
+        speed: usize,
+        paused: bool,
+        market: &Exchange,
+    ) {
+        let mut packed = None;
+        for i in 2..=N {
+            if let Some(peer) = &mut self.guests[i] {
+                let full = peer.fresh || g.resync;
+                let runs = if full {
+                    Some(packed.get_or_insert_with(|| g.runs()).as_slice())
+                } else {
+                    None
+                };
+                let tiles: &[usize] = if full { &[] } else { &g.delta };
+                let state = json!({"market":market,"difficulty":g.difficulty,"eras":g.eras,"seat":i,"realms":g.realms,"steps":g.steps,"winner":g.winner,"paused":paused,"speed":speed,"humans":human,"tiles":tiles,"runs":runs,"fresh":peer.fresh,"rejected":peer.rejected});
+                peer.fresh = false;
+                peer.rejected = false;
+                if peer
+                    .wire
+                    .tx
+                    .try_send(serde_json::to_vec(&state).unwrap())
+                    .is_err()
+                {
+                    self.guests[i] = None;
+                    human[i] = false
+                }
+            }
+        }
+    }
+}
+pub struct Client(Wire);
+impl Client {
+    pub fn connect(addr: SocketAddr) -> io::Result<Self> {
+        Ok(Self(Wire::open(
+            TcpStream::connect_timeout(&addr, Duration::from_secs(2))?,
+            16_000_000,
+        )?))
+    }
+    pub fn order(&self, key: &str, a: usize, b: usize) {
+        let _ = self
+            .0
+            .tx
+            .try_send(serde_json::to_vec(&OrderMsg(key.into(), a, b)).unwrap());
+    }
+    pub fn receive(&self) -> Result<Option<State>, ()> {
+        match self.0.rx.try_recv() {
+            Ok(bytes) => {
+                let s: State = serde_json::from_slice(&bytes).map_err(|_| ())?;
+                if let Some(runs) = &s.runs {
+                    let mut end = 0;
+                    for &(code, n) in runs {
+                        let start = code / 16;
+                        if start < end
+                            || start >= MAP.len()
+                            || n == 0
+                            || n > MAP.len() - start
+                            || !(1..=N).contains(&(code % 16))
+                            || MAP[start..start + n].contains(&255)
+                        {
+                            return Err(());
+                        }
+                        end = start + n;
+                    }
+                }
+                if s.difficulty > 2
+                    || s.market
+                        .pending
+                        .iter()
+                        .any(|o| !(1..=N).contains(&o.from) || !(1..=N).contains(&o.to))
+                    || !(2..=N).contains(&s.seat)
+                    || s.realms.len() != N + 1
+                    || s.humans.len() != N + 1
+                    || s.tiles.iter().any(|&n| n / 16 >= MAP.len() || n % 16 > N)
+                    || s.winner > N
+                    || s.realms.iter().any(|r| {
+                        r.waves.len() > MAX_FRONTS
+                            || r.waves.iter().any(|o| o.target >= MAP.len() || o.enemy > N)
+                            || r.fleets.len() > MAX_FLEETS
+                            || r.fleets.iter().any(|f| {
+                                f.target >= MAP.len()
+                                    || f.route.is_empty()
+                                    || f.route.len() > 4096
+                                    || f.route.iter().any(|&i| i >= MAP.len())
+                                    || !f.length.is_finite()
+                                    || !f.at.is_finite()
+                            })
+                            || r.forts.len() > MAX_FORTS * N + N * MAX_FORTS
+                            || r.ports.len() > 200
+                            || r.warships.len() > MAX_WARSHIPS * 2
+                            || r.routes.len() > 64
+                            || r.forts.iter().chain(&r.ports).any(|&i| i >= MAP.len())
+                            || r.warships.iter().any(|w| {
+                                w.route.is_empty()
+                                    || w.route.len() > 4096
+                                    || w.route.iter().chain(&w.aim).any(|&i| i >= MAP.len())
+                                    || !w.at.is_finite()
+                                    || !w.length.is_finite()
+                            })
+                            || r.routes.iter().any(|t| {
+                                t.partner > N
+                                    || t.path.len() < 2
+                                    || t.path.len() > 4096
+                                    || t.ships.len() > 256
+                                    || t.path.iter().any(|&i| i >= MAP.len())
+                                    || t.ships.iter().any(|d| !d.is_finite())
+                            })
+                    })
+                {
+                    return Err(());
+                }
+                Ok(Some(s))
+            }
+            Err(mpsc::TryRecvError::Empty) => Ok(None),
+            _ => Err(()),
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn two_clients() {
+        let mut g = Game::new();
+        let mut market = Exchange::default();
+        let mut h = Host::bind(0).unwrap();
+        let mut who = vec![false; N + 1];
+        who[1] = true;
+        let addr = ([127, 0, 0, 1], h.listener.local_addr().unwrap().port()).into();
+        let c = Client::connect(addr).unwrap();
+        let b = Client::connect(addr).unwrap();
+        h.poll(&mut g, &mut who, &mut market);
+        h.poll(&mut g, &mut who, &mut market);
+        c.order("build", 0, 0);
+        b.order("attack", CAPITALS[2] + 40, 40);
+        for _ in 0..100 {
+            h.poll(&mut g, &mut who, &mut market);
+            if !g.realms[3].waves.is_empty() && g.realms[2].build[0] == 2 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(5))
+        }
+        for _ in 0..60 {
+            g.desktop_tick(&who)
+        }
+        g.realms[5].forts.push(CAPITALS[4]);
+        g.realms[5].ports.push(CAPITALS[4] + 1);
+        g.realms[5].routes.push(Route {
+            partner: 6,
+            from: CAPITALS[4],
+            to: CAPITALS[5],
+            path: vec![CAPITALS[4], CAPITALS[5]],
+            length: 100.,
+            sea: false,
+            road: false,
+            ships: vec![3.],
+            earned: 0,
+            opened: 0,
+        });
+        g.realms[5].fleets.push(Fleet {
+            route: vec![0, 1, CAPITALS[4]],
+            length: 2.,
+            at: 0.5,
+            troops: 300,
+            target: CAPITALS[4],
+            launched: 60,
+        });
+        h.publish(&g, &mut who, 3, false, &market);
+        for (seat, client) in [(2, c), (3, b)] {
+            let msg = (0..100)
+                .find_map(|_| {
+                    thread::sleep(Duration::from_millis(5));
+                    client.receive().unwrap()
+                })
+                .unwrap();
+            assert_eq!(msg.seat, seat);
+            assert_eq!(msg.steps, 60);
+            assert_eq!(msg.realms[2].build[0], 2);
+            assert_eq!(msg.realms[5].fleets[0].troops, 300);
+            assert_eq!(msg.realms[5].routes[0].ships, vec![3.]);
+            assert_eq!(msg.realms[5].forts, vec![CAPITALS[4]]);
+            assert!(msg.market.history.is_empty() || msg.market.price > 0);
+            assert!(msg.tiles.is_empty());
+            assert_eq!(msg.runs.as_deref(), Some(g.runs().as_slice()));
+        }
+    }
+}

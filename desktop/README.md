@@ -1,0 +1,127 @@
+# Offensive Front 3D 1.7
+
+Run OffensiveFront.exe on Windows 10/11 x64 or ./offensive-front on x86-64 Linux. The Linux build needs glibc 2.34 or newer, X11 or XWayland, and OpenGL. Unpack the archive before launching.
+
+## First match
+
+Choose Relaxed, Standard or Veteran on the welcome screen. The selected difficulty controls bot decision timing, expansion and attacks. The host chooses it for everyone. Start campaign opens the 14,400 × 9,000 map paused. Click neutral land to expand or press Space to run the clock. After 60 minutes of campaign time, win by holding 55% of land or all rival capitals. At 120 minutes the largest realm wins, with population breaking land ties. Your realm can fall earlier. Protect your own castle.
+
+- 1, 2, 3, 4 open Conquer, Build, Economy and Trade. Construction adds a visible model near the capital. Click a neighboring realm to attack. Click other frontiers to open more fronts, up to six at once. Click a shore you cannot reach by land to send a fleet.
+- Select 1x, 3x or 6x with Tab. The default 1x runs 16 ticks per second (one game day every 1.25 seconds). Fast-forward advances both the victory and technology clocks. Space pauses.
+- Drag or use WASD to pan. Scroll to zoom. Q and E rotate, T and G tilt. H centers your capital. Click the minimap to travel.
+- F, P, N and Y place a fort, a port, a warship or a trade route. Click the map to confirm. Escape cancels.
+- Click open water to send your nearest warship there.
+- Escape opens or closes the menu. F11 toggles fullscreen.
+
+Recruitment compounds at a base rate of 7.5% per game day, calculated in 20 steps. Each of the first 10 barracks adds one percentage point. Depleted armies recruit at least 1.4% of total population per day until the military target is reached. The starting target is 48% or 6,000 troops. Economy shows the current target and supply constraints. Soldiers count toward population and reduce the workforce. Food and gold shortages cause desertion.
+
+## Grand campaigns and experimental eras
+
+The islands retain their familiar outline but now have 100 times the territory: 129,600,000 tiles, of which 62,546,900 are land. Each tile can be captured separately. The first 2,500 tiles form the productive core; frontier farmland contributes at 1/30 of the core rate to housing, harvests and growth. Click near a capital dot on the minimap to snap to it. Scroll out for the strategic atlas. Lighting changes with the moving sun on terrain, waves and buildings.
+
+Enable Experimental eras on the welcome screen before starting. All realms share the same clock and retain earlier discoveries. In LAN games the host chooses.
+
+- 00:00 Ancient — agriculture and founding settlements.
+- 12:00 Classical — irrigation increases harvests by 25%.
+- 24:00 Medieval — guilds increase market production from 26 to 39 gold/day at full staffing.
+- 36:00 Industrial — railways speed up overland trade by 50%.
+- 48:00 Modern — mechanization raises front throughput by 30%.
+
+## Sound and music
+
+Every sound is synthesized by the game: war drums and horns when an attack sets out, a fanfare when you take a realm, a gong when another realm falls, a warning horn on invasion, hammering for construction and coins for trade. The new 6/8 score combines bowed chords, harp, ambient wind and drums that respond to active battles. Stereo reflections, overlapping sound limits and automatic music ducking keep notifications clear. A rising chime marks a new era.
+
+Toggle Music and Sounds in the Escape menu, or press M for music. The choice is saved to ~/.config/offensive-front/settings.txt on Linux and %APPDATA%\OffensiveFront\settings.txt on Windows. Linux audio uses ALSA (libasound.so.2, which PipeWire and PulseAudio also provide). Without it, the game runs silently.
+
+## Camera and match report
+
+The mouse wheel zooms toward the cursor, and the camera eases into place when you jump home, use the minimap or click a front. When a match ends, the report charts every realm's share of the land over time, alongside your peak army, realms conquered and buildings raised.
+
+## Fleets
+
+- Click any coast you cannot reach by land: another island, or a rival across a bay. A fleet sails with the attack-force share of your uncommitted troops.
+- Fleets need a coastline to launch from. Troops at sea leave your army until they land, so your home is thinner while they sail.
+- The fleet storms the beach nearest your target. Neutral beaches are cheap, and defended ones cost troops in proportion to the defender's density and barracks. Survivors open a front toward the target, or merge into an existing one.
+- Up to three fleets can be at sea. Your courses are drawn in gold, and fleets bound for your land are drawn in red with an alarm. Every ship carries a troop count.
+- Bots stranded on a finished island launch fleets, and the others occasionally raid a coast.
+
+## Map features
+
+Forts, ports, trade routes you draw yourself, a world food market, warships and sea battles, soldiers visible on the map, new water and rivers.
+
+## Forts
+
+- Press F, or Build → Fort, then click your own land. Each fort protects your tiles within 28 tiles, shown as a ring.
+- Attackers pay 2.5× troops per fortified tile, and fortified ground counts double against their advance. Hover any land to see whether it is fortified.
+- Forts start at 400 gold and each one costs 28% more. They must stand 24 tiles apart, up to 24 per realm. Taking a fort's tile hands it to the conqueror.
+- Bots build forts facing their strongest neighbor.
+
+## Rivers
+
+- Rivers run from the highlands to the sea through the valleys. Every machine generates the same rivers from the map.
+- Attackers pay 1.6× troops to ford a river tile, and the crossing counts double against their advance. This also slows expansion into the wilds. Rivers stack with forts, so a fortified river line is a strong defense.
+- Hover a river to see the crossing cost.
+
+## Ports, routes and the market
+
+- Press P, or Build → Port, then click your own coast. Ports cost 500 gold and 30% more each, up to six.
+- You can run one trade route, plus two more for each port.
+- Press Y, or Trade → Routes → Auto route, then click another realm's land. The card previews the path and the gold per delivery before you commit. A route needs ports at both ends to go by sea; otherwise wagons travel overland, which needs both capitals on the same landmass.
+- Press B or Trade → Routes → Draw road. Start on your land, drag or click to place bends, and release or click on a peaceful partner. Pan with WASD or right-drag, or use the minimap to jump to a distant partner without losing the draft. Backspace undoes a point and Esc cancels. No sea crossings. The limit is 256 points and 30,000 tiles. Only one route per partner; close an old route first.
+- A road costs 50 gold plus 1 per 10 tiles rounded up. Wagon deliveries pay 50% more than an automatic land route of the same straight-line distance. Detours cost more without inflating the payout. The road disappears if either endpoint changes hands, war breaks out or you close the route.
+- Merchants depart every 10 game days and cover 16 tiles per second at 1x before railways. Each delivery pays you and pays your partner half as much. Longer routes pay more, sea routes pay more per tile, and each market adds 12%.
+- Routes close when either side loses its port or capital, or when the two realms go to war. The Routes tab lists every route, its merchants under way and gold earned. Click × to close one.
+- Trade → Market buys or sells food in lots of 500 or 2,500. The price follows the world's food per person, and every lot moves it by 2%, so large orders cost more.
+- Trade → Diplomacy holds bilateral deals and alliances.
+
+## Warships and naval combat
+
+- Press N, or Build → Warship, then click water your ports can reach. Warships cost 450 gold and 25% more each, up to eight.
+- Warships fire on enemy ships within 42 tiles. They target warships first, then troop transports, then merchants. Merchants are attacked only when their owner or their partner is at war with you. A sunk merchant's cargo goes to the attacker.
+- Shelled transports lose troops before they land. Damaged warships smoke, and every hit is shown with muzzle flashes and splashes.
+- Click open water to send your nearest warship there. Health bars appear when you zoom in.
+
+## Armies and water
+
+- Every front is shown as a formation of soldiers with a banner. They march toward the fighting and clash with a line of defenders. The formation grows with the troops committed.
+- The sea has rolling swell, depth-tinted shallows, caustics, breakers, whitecaps and sun glitter. Forests cast shadows on the ground.
+
+## Multiple fronts
+
+- Each click on a new enemy, or on wild land, opens a front with the attack-force share of your uncommitted troops.
+- Clicking an enemy you already attack reinforces that front and re-aims it.
+- Fronts share your realm's advance rate in proportion to the troops committed, so one big push still moves fastest.
+- The Fronts panel above your realm lists every front. Click a row to fly there. Click x to recall that front alone. R recalls all fronts.
+- Veteran bots also run two fronts at once.
+
+## Reading the battlefield
+
+- Realm names and troop counts sit on each territory and grow with it. Your realm reads YOU.
+- Gold arcs show your advance and the troops still committed. Red arcs show invasions of your land.
+- Freshly taken land glows like embers, so active fronts stand out from a distance.
+- Hover any land for its owner, troops, defense per tile and the force your attack would commit.
+- The feed under the top bar reports invasions, fallen realms and alliance changes.
+- The white outline on the minimap shows what the camera currently covers.
+- Shift + mouse wheel, or [ and ], adjusts attack force in 5% steps.
+
+## Trade and alliances
+
+Press 4 and open Diplomacy, then use the arrows to select another nation. Buy or sell 500 food at the displayed price. Bots trade immediately if they have enough reserves. Players can accept or decline offers. A pending offer can be withdrawn and expires after 120 game days. Trade moves actual stocks between nations.
+
+Propose an alliance to block mutual attacks. Bots can refuse if you have less than one third of their troop count. Human allies must agree. You may have two allies, shown with gold labels. Either nation can dissolve a pact. Allies do not share victory.
+
+## Play together
+
+Everyone needs the same version 1.7 desktop build on a trusted LAN. The desktop and browser protocols are separate.
+
+1. One player chooses LAN, then Host current match. This pauses the game. Share the displayed IPv4 address with your group.
+2. Other players choose LAN, type that address without a port and click Join match. The lobby shows who joined. If a firewall prompts, allow TCP 5175 on your private network.
+3. The host returns to the map and presses Space. Only the host changes speed or pauses. Menus leave a network match running.
+
+Up to 14 people play in one match. AI controls open realms. Disconnecting returns a guest's realm to the AI. A new join takes an available realm. Closing the host ends the match. There is no save or host migration. Anyone able to connect to the host port can join. Do not forward it to the internet.
+
+## Source build
+
+Run cargo build --release from desktop. The renderer uses Macroquad and the simulation is shared with the Rust project in the parent directory. No web build, Node runtime or external assets are required. Run cargo test --release for simulation and network tests.
+
+Cinzel and Inter are included under the SIL Open Font License. See FONT-LICENSE.

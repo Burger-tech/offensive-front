@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="description" content="Play Offensive Front in your browser. Grow a realm, manage its economy and compete for the Shattered Isles." />
+    <title>Offensive Front • The Shattered Isles</title>
+  </head>
+  <body>
+    <canvas id="map"></canvas>
+    <header class="panel">
+      <strong><span id="crown"></span>Offensive Front</strong>
+      <div id="stats"></div>
+      <div id="time"></div>
+      <button id="pause" title="Pause or resume (Space)"></button
+      ><button id="speed">1×</button
+      ><button id="gear" title="Game menu"></button>
+    </header>
+    <section class="panel" id="ranks">
+      <button id="toggle"></button>
+      <div id="list"></div>
+    </section>
+    <aside class="panel" id="atlas">
+      <div>
+        World map <button id="overview" title="Show whole world">Fit</button>
+      </div>
+      <canvas id="mini" width="384" height="240"></canvas>
+      <div id="goal"></div>
+    </aside>
+    <div id="tools" class="panel">
+      <button id="lan" title="LAN multiplayer">Multiplayer</button>
+      <button id="layers" title="Map settings"></button
+      ><button id="help" title="How to play"></button>
+    </div>
+    <div id="alert" class="panel" hidden></div>
+    <div id="zoom" class="panel">
+      <button id="plus" title="Zoom in"></button
+      ><button id="minus" title="Zoom out"></button
+      ><button id="home" title="Center map"></button>
+    </div>
+    <footer>
+      <div id="sheet" class="panel" hidden></div>
+      <div id="hint" class="panel"></div>
+      <div class="panel" id="dock">
+        <button id="conquer">Conquer</button><button id="build">Build</button
+        ><button id="economy">Economy</button>
+        <div id="commit">
+          <b>Attack force <span id="percent"></span></b
+          ><input
+            id="force"
+            type="range"
+            min="5"
+            max="95"
+            step="5"
+            value="35"
+            aria-label="Attack force"
+          /><small id="sent"></small>
+        </div>
+      </div>
+    </footer>
+    <dialog class="panel"></dialog>
+    <script type="module" src="/main.js"></script>
+  </body>
+</html>

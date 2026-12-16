@@ -1,0 +1,35 @@
+# Offensive Front
+
+A territorial strategy game about growing a population, managing an economy and competing for control of the Shattered Isles.
+
+- [Play the browser edition](https://burger-tech.github.io/offensive-front/) — single player against bots. This is the smaller 2D game, not a port of the entire desktop simulation.
+- [Download for Windows](https://github.com/Burger-tech/offensive-front/releases/latest) — extract the ZIP and run `OffensiveFront.exe`.
+- [Desktop guide](desktop/README.md) — 3D campaigns, experimental eras, player-drawn roads and LAN play. Build from source on Linux or Windows with `cargo run --release --locked --manifest-path desktop/Cargo.toml`.
+
+## Publishing
+
+Push to `main` to build and deploy the static game with GitHub Actions. `npm ci` and `npm run build:pages` produce `pages-dist/` with relative URLs for the GitHub project path or `game.bergsmaservers.win`. The Pages build never connects to the LAN server. For the custom domain, point the `game` CNAME at `burger-tech.github.io`, then set the domain in Settings → Pages and enable HTTPS after certificate issuance.
+
+For a Windows release, update the desktop package version and lockfile, commit, and push a matching tag such as `v1.7.0`. Actions runs desktop tests, builds on Windows x64, and publishes the ZIP and SHA-256 checksum to GitHub Releases. Generated archives are not part of the Git history.
+
+## Browser edition with a local server
+
+## Play on a trusted LAN
+
+Run one x86-64 host. The executable contains the browser client and game server. On Windows run offensive-front.exe. On Linux run `chmod +x offensive-front-linux` and `./offensive-front-linux`. Keep its console open. If a firewall asks, allow TCP port 5173 on the private network. The server listens on all IPv4 interfaces by default. Pass an address such as `192.168.1.50:5173` as the first argument to bind just that interface.
+
+Everyone opens the LAN link printed by the host in a browser. If you have several network adapters, use the address on the same network as your friends. You can also open the base address and choose Multiplayer.
+
+- Enter a name and join. The first player controls the lobby, match speed, pause and reset. Start once at least two people are connected.
+- One shared match supports 14 realms. AI controls open seats. Joining mid-match takes over an available surviving realm. The standard multiplayer goal is 55% of the land or all rival capitals.
+- Opening menus leaves the game running. Click the LAN button to see the roster or leave. If the host player disconnects, another player gets host controls. The server process must remain running.
+- Reload the same tab to reconnect. Disconnected seats are held for 30 seconds. An empty match resets after those reservations expire. Matches live in memory.
+- This is an open LAN lobby with unencrypted HTTP and WebSockets. Anyone able to reach the address can join. Keep it off the public internet.
+
+## Develop
+
+Install Node.js, Rust stable and a native linker. Run `npm ci` then `npm run host`. The build generates terrain data and bundles the web assets into the Rust executable. Use `npm run build` before rebuilding Rust after client edits. The standalone web development server runs single-player only.
+
+The Rust server owns the 20 Hz simulation, player assignments, AI, orders and economy for multiplayer. Browser JavaScript handles input, graphics and local single-player simulation. Map generation is shared through bake.mjs.
+
+Run `cargo test --release` for native checks. With Playwright Chromium installed, run `npm test` and `npm run test:lan` after a release build. Set CHROMIUM_PATH to select a local Chromium executable. The multiplayer test starts a temporary server on loopback port 5197.

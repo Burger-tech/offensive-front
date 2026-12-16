@@ -1,0 +1,43 @@
+name: Windows release
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check release version
+        run: |
+          $meta = cargo metadata --locked --no-deps --format-version 1 --manifest-path desktop/Cargo.toml | ConvertFrom-Json
+          if ($env:GITHUB_REF_NAME -cne "v$($meta.packages[0].version)") { throw 'Tag must match desktop/Cargo.toml' }
+      - name: Test desktop simulation and networking
+        run: cargo test --manifest-path desktop/Cargo.toml --locked --release -- --test-threads=2
+      - name: Build Windows x64
+        run: cargo build --manifest-path desktop/Cargo.toml --locked --release --target x86_64-pc-windows-msvc
+      - name: Package Windows game
+        run: |
+          $folder = "OffensiveFront-$env:GITHUB_REF_NAME-Windows-x64"
+          New-Item -ItemType Directory -Path $folder
+          Copy-Item desktop/target/x86_64-pc-windows-msvc/release/offensive-front-3d.exe "$folder/OffensiveFront.exe"
+          Copy-Item desktop/README.md,desktop/FONT-LICENSE $folder
+          Compress-Archive -Path $folder -DestinationPath "$folder.zip"
+          $hash = (Get-FileHash "$folder.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $folder.zip" | Set-Content SHA256SUMS -Encoding ascii
+      - name: Publish tagged release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $zip = "OffensiveFront-$env:GITHUB_REF_NAME-Windows-x64.zip"
+          gh release create $env:GITHUB_REF_NAME $zip SHA256SUMS --verify-tag --title "Offensive Front $env:GITHUB_REF_NAME" --notes 'Windows x64: download and extract the ZIP, then run OffensiveFront.exe. The game guide and font licenses are included.'

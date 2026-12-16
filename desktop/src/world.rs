@@ -1,0 +1,1506 @@
+use crate::game::{
+    along, cell, center, hash, noise, rivers, upland, Game, BASE, CAPITALS, CH, CW, H, MAP, SAIL,
+    SCALE, W, WARSHIP_HP, WARSHIP_SPEED,
+};
+use macroquad::prelude::*;
+pub const NAMES: [&str; 15] = [
+    "Wilds", "Aurelia", "Veyra", "Eldwyn", "Solara", "Dravik", "Kaelor", "Rimehold", "Orinth",
+    "Sable", "Briar", "Thorne", "Caelum", "Ember", "Aster",
+];
+pub fn rgb(c: u32) -> Color {
+    Color::from_rgba((c >> 16) as u8, (c >> 8) as u8, c as u8, 255)
+}
+pub fn team(i: usize) -> Color {
+    rgb([
+        0x9da787, 0x349dff, 0xff5347, 0x1fce85, 0xffbc2c, 0xb45aff, 0xff8744, 0x19cede, 0xef6098,
+        0x7378ff, 0x95dc2a, 0xd69558, 0x00add6, 0xd74320, 0xb77cca,
+    ][i])
+}
+fn shade(c: Color, k: f32) -> Color {
+    Color::new((c.r * k).min(1.), (c.g * k).min(1.), (c.b * k).min(1.), 1.)
+}
+pub fn coord(i: usize) -> Vec3 {
+    vec3((i % W) as f32, 0., (i / W) as f32)
+}
+pub fn tile(p: Vec3) -> usize {
+    p.x.clamp(0., (W - 1) as f32) as usize + W * p.z.clamp(0., (H - 1) as f32) as usize
+}
+fn coast() -> Vec<f32> {
+    let mut d = vec![60f32; BASE.len()];
+    for i in CW..BASE.len() - CW {
+        if [i - CW, i + CW, i - 1, i + 1]
+            .iter()
+            .any(|&n| (BASE[i] == 255) != (BASE[n] == 255))
+        {
+            d[i] = 0.
+        }
+    }
+    for i in (CW + 1)..d.len() {
+        d[i] = d[i]
+            .min(d[i - 1] + 1.)
+            .min(d[i - CW] + 1.)
+            .min(d[i - (CW + 1)] + 1.41)
+    }
+    for i in (0..d.len() - (CW + 1)).rev() {
+        d[i] = d[i]
+            .min(d[i + 1] + 1.)
+            .min(d[i + CW] + 1.)
+            .min(d[i + (CW + 1)] + 1.41);
+    }
+    for i in 0..d.len() {
+        if BASE[i] == 255 {
+            d[i] = -d[i]
+        }
+    }
+    d
+}
+/// Tiles from the nearest river channel, up to 30.
+fn channel_distance(strength: &[u8]) -> Vec<f32> {
+    let mut d: Vec<f32> = strength
+        .iter()
+        .map(|&s| if s >= 110 { 0. } else { 30. })
+        .collect();
+    for i in (CW + 1)..d.len() {
+        d[i] = d[i]
+            .min(d[i - 1] + 1.)
+            .min(d[i - CW] + 1.)
+            .min(d[i - (CW + 1)] + 1.41)
+            .min(d[i - (CW - 1)] + 1.41)
+    }
+    for i in (0..d.len() - (CW + 1)).rev() {
+        d[i] = d[i]
+            .min(d[i + 1] + 1.)
+            .min(d[i + CW] + 1.)
+            .min(d[i + (CW + 1)] + 1.41)
+            .min(d[i + (CW - 1)] + 1.41)
+    }
+    d
+}
+fn elevation(x: f32, z: f32, d: f32) -> f32 {
+    if d < 0. {
+        return 0.;
+    }
+    let m = upland(x / 10., z / 10.);
+    let peak = (m * m * 205.) * (0.56 + noise(x, z, 8.) * 0.82);
+    let flat = CAPITALS
+        .iter()
+        .map(|&i| coord(i).distance_squared(vec3(x, 0., z)))
+        .fold(9999., f32::min);
+    0.35 + (d / 14.).min(1.)
+        * (2.8
+            + (noise(x, z, 32.) * 5. + noise(x, z, 10.) * 2. + peak)
+                * ((flat.sqrt() - 38.) / 17.).clamp(0., 1.))
+}
+struct Batch(Vec<Mesh>);
+impl Batch {
+    fn tri(&mut self, a: Vec3, b: Vec3, c: Vec3, col: Color) {
+        if self.0.last().map_or(true, |m| m.vertices.len() > 29990) {
+            self.0.push(Mesh {
+                vertices: vec![],
+                indices: vec![],
+                texture: None,
+            })
+        }
+        let m = self.0.last_mut().unwrap();
+        let mut normal = (c - a).cross(b - a).normalize_or(Vec3::Y);
+        if normal.y < 0. {
+            normal = -normal
+        }
+        for p in [a, b, c] {
+            m.indices.push(m.vertices.len() as u16);
+            let mut v = Vertex::new2(p, vec2(p.x / W as f32, p.z / H as f32), col);
+            v.normal = normal.extend(0.);
+            m.vertices.push(v);
+        }
+    }
+    fn quad(&mut self, a: Vec3, b: Vec3, c: Vec3, d: Vec3, col: Color) {
+        self.tri(a, b, c, col);
+        self.tri(a, c, d, col)
+    }
+    /// Where the next triangle will go, so a model built after it can be rescaled.
+    fn mark(&self) -> (usize, usize) {
+        (
+            self.0.len().saturating_sub(1),
+            self.0.last().map_or(0, |m| m.vertices.len()),
+        )
+    }
+    fn scale_since(&mut self, mark: (usize, usize), pivot: Vec3, s: f32) {
+        for (k, m) in self.0.iter_mut().enumerate().skip(mark.0) {
+            let from = if k == mark.0 { mark.1 } else { 0 };
+            for v in &mut m.vertices[from..] {
+                v.position = pivot + (v.position - pivot) * s
+            }
+        }
+    }
+    fn tower(&mut self, p: Vec3, r: f32, top: f32, h: f32, n: usize, col: Color) {
+        let point = |i: usize| {
+            let t = std::f32::consts::TAU * (i as f32 + 0.5) / n as f32;
+            vec3(t.cos(), 0., t.sin())
+        };
+        for i in 0..n {
+            let a = point(i);
+            let b = point(i + 1);
+            let k = 0.67
+                + 0.41 * ((a + b) * 0.5).dot(vec3(-0.84, 0., 0.54)).max(0.)
+                + if top == 0. { 0.09 } else { 0. };
+            self.quad(
+                p + a * r,
+                p + b * r,
+                p + b * top + Vec3::Y * h,
+                p + a * top + Vec3::Y * h,
+                shade(col, k),
+            );
+            if top > 0. {
+                self.tri(
+                    p + Vec3::Y * h,
+                    p + b * top + Vec3::Y * h,
+                    p + a * top + Vec3::Y * h,
+                    col,
+                )
+            }
+        }
+    }
+    fn castle(&mut self, p: Vec3, col: Color) {
+        self.tower(p - Vec3::Y * 2., 13., 11., 3., 8, rgb(0x877968));
+        self.tower(p, 10., 10., 5., 8, rgb(0xeee0bd));
+        for (x, z, h, r) in [
+            (-7., -5., 9., 2.7),
+            (7., -5., 9., 2.7),
+            (-7., 5., 8., 2.7),
+            (7., 5., 8., 2.7),
+            (0., -1., 15., 4.6),
+            (-3., 3., 11., 2.4),
+            (4., 2., 12., 2.),
+        ] {
+            let q = p + vec3(x, 0., z);
+            self.tower(q, r, r, h, 8, rgb(0xffedcd));
+            self.tower(q + Vec3::Y * (h - 1.), r, r + 0.45, 1.3, 8, rgb(0xd2b890));
+            self.tower(q + Vec3::Y * h, r + 0.8, 0., r * 1.74, 8, col);
+            for w in [-0.38, 0.38] {
+                let a = q + vec3(w * r - 0.32, h - 3.7, r * 0.95);
+                self.quad(
+                    a,
+                    a + Vec3::X * 0.64,
+                    a + vec3(0.64, 1.85, 0.),
+                    a + Vec3::Y * 1.85,
+                    rgb(0x293148),
+                )
+            }
+        }
+        self.tower(p + Vec3::Z * 9., 2.2, 2.2, 3.8, 6, rgb(0x483335));
+        self.tower(p + Vec3::Y * 21. - Vec3::Z, 0.23, 0.2, 8., 5, rgb(0xffcf68));
+    }
+}
+pub const HW: usize = CW / 2;
+pub const HH: usize = CH / 2;
+/// Where a realm's name sits and how large its territory is.
+#[derive(Clone, Copy, Default)]
+pub struct Label {
+    pub at: Vec3,
+    pub radius: f32,
+}
+#[derive(Clone, Default)]
+pub struct Heights(pub Vec<f32>);
+impl std::ops::Index<usize> for Heights {
+    type Output = f32;
+    fn index(&self, i: usize) -> &f32 {
+        &self.0[cell(i)]
+    }
+}
+const DETAIL: usize = 768;
+pub struct World {
+    detail: Texture2D,
+    local: Vec<u8>,
+    patches: Vec<(Vec3, Batch)>,
+    pub labels: Vec<Option<Label>>,
+    heat: Vec<f32>,
+    heat_bytes: Vec<u8>,
+    heat_tex: Texture2D,
+    _shadow_tex: Texture2D,
+    props: Material,
+    districts: Batch,
+    counts: Vec<[i64; 4]>,
+    land: Batch,
+    models: Batch,
+    pub heights: Heights,
+    tex: Texture2D,
+    pixels: Vec<u8>,
+    material: Material,
+}
+impl World {
+    pub fn new() -> Self {
+        let d = coast();
+        let river = rivers();
+        let valley = channel_distance(&river.strength);
+        let heights: Vec<_> = d
+            .iter()
+            .enumerate()
+            .map(|(i, &v)| {
+                let p = coord(center(i));
+                let h = elevation(p.x, p.z, v);
+                // Rivers settle into valleys that open out from the channel.
+                let k = (valley[i] / 15.).clamp(0., 1.);
+                if h > 0.55 {
+                    0.55 + (h - 0.55) * k * k * (3. - 2. * k)
+                } else {
+                    h
+                }
+            })
+            .collect();
+        let heights = Heights(heights);
+        let mut shadows = vec![0f32; BASE.len()];
+        let mut shadow = |p: Vec3, r: f32, h: f32| {
+            for j in 0..=4 {
+                let c = p + vec3(0.78, 0., -0.33) * h * j as f32 * 0.25;
+                let radius = (r * (1. - 0.11 * j as f32)).max(1.);
+                let n = radius.ceil() as i32 + 1;
+                for y in -n..=n {
+                    for x in -n..=n {
+                        let dark =
+                            (1.15 - ((x * x + y * y) as f32).sqrt() / radius).clamp(0., 0.76);
+                        let i = cell(tile(c + vec3(x as f32, 0., y as f32)));
+                        shadows[i] = shadows[i].max(dark)
+                    }
+                }
+            }
+        };
+        let mut land = Batch(vec![]);
+        let mut models = Batch(vec![]);
+        // Keep terrain in independently culled 600-tile patches. Shared
+        // corner heights avoid cracks between adjacent patches.
+        let point = |x: usize, z: usize| {
+            let c = x + z * CW;
+            let h = [c, c - 1, c - CW, c - CW - 1]
+                .iter()
+                .map(|&j| heights.0[j])
+                .sum::<f32>()
+                * 0.25;
+            vec3((x * SCALE) as f32, h.max(0.16), (z * SCALE) as f32)
+        };
+        let mut patches = Vec::new();
+        for oz in (0..CH).step_by(60) {
+            for ox in (0..CW).step_by(60) {
+                let mut land = Batch(vec![]);
+                for z in oz..oz + 60 {
+                    for x in ox..ox + 60 {
+                        if BASE[x + z * CW] == 255 {
+                            continue;
+                        }
+                        let (a, b, c, e) = (
+                            point(x, z),
+                            point(x + 1, z),
+                            point(x + 1, z + 1),
+                            point(x, z + 1),
+                        );
+                        for (u, v, w) in [(a, b, c), (a, c, e)] {
+                            if u.y + v.y + w.y == 0. {
+                                continue;
+                            }
+                            let p = (u + v + w) / 3.;
+                            let n = (w - u).cross(v - u).normalize();
+                            let sun = vec3(-0.63, 0.74, 0.23).normalize();
+                            let mut k = 0.53
+                                + 0.54 * n.dot(sun)
+                                + hash((p.x * 5.) as i32, p.z as i32) * 0.06;
+                            for s in [4., 9., 15., 23.] {
+                                if heights[tile(p + sun * s)] > p.y + s * 0.77 + 1. {
+                                    k *= 0.73;
+                                    break;
+                                }
+                            }
+                            let color = if p.y > 24. + noise(p.x, p.z, 10.) * 6. {
+                                0xf3f7ff
+                            } else if p.y > 16. || n.y < 0.57 {
+                                0x999898
+                            } else if d[cell(tile(p))] < 1. {
+                                0xf1da9c
+                            } else if noise(p.x, p.z, 31.) > 0.55 {
+                                0xa2c667
+                            } else {
+                                0x76ae61
+                            };
+                            land.tri(u, v, w, shade(rgb(color), k.max(0.4)))
+                        }
+                    }
+                }
+                if !land.0.is_empty() {
+                    patches.push((coord(center(ox + 30 + (oz + 30) * CW)), land));
+                }
+            }
+        }
+        for z in 0..(H / 32) as i32 {
+            for x in 0..(W / 32) as i32 {
+                let mut p = vec3(
+                    (x as f32 + hash(x, z)) * 32.,
+                    0.,
+                    (z as f32 + hash(z, x)) * 32.,
+                );
+                let i = tile(p);
+                p.y = heights[i];
+                if d[cell(i)] < 1.
+                    || valley[cell(i)] < 1.
+                    || p.y > 13.
+                    || noise(p.x, p.z, 100.) < 0.64
+                    || hash(x + 12, z) < 0.37
+                    || CAPITALS
+                        .iter()
+                        .any(|&c| coord(c).distance_squared(p) < 1550.)
+                {
+                    continue;
+                }
+                let h = 3.8 + hash(x, z) * 4.;
+                shadow(p, h * 0.48, h);
+                let col = if hash(z, x) > 0.5 {
+                    rgb(0x247354)
+                } else {
+                    rgb(0x2c6246)
+                };
+                models.tower(p - Vec3::Y * 1.1, h * 0.32, 0., h, 5, col);
+                models.tower(
+                    p + Vec3::Y * h * 0.28,
+                    h * 0.235,
+                    0.,
+                    h * 0.72,
+                    5,
+                    shade(col, 1.21),
+                );
+            }
+        }
+        for (j, &i) in CAPITALS.iter().enumerate() {
+            shadow(coord(i), 16., 17.);
+            models.castle(coord(i) + Vec3::Y * heights[i], team(j + 1))
+        }
+        let pixels: Vec<u8> = d
+            .iter()
+            .enumerate()
+            .flat_map(|(i, &v)| {
+                [
+                    0,
+                    0,
+                    0,
+                    if BASE[i] == 255 {
+                        (127. + v * 2.) as u8
+                    } else {
+                        (128. + heights.0[i] * 3.) as u8
+                    },
+                ]
+            })
+            .collect();
+        let tex = Texture2D::from_rgba8(CW as u16, CH as u16, &pixels);
+        tex.set_filter(FilterMode::Nearest);
+        land.quad(
+            vec3(-24000., -0.04, -24000.),
+            vec3(-24000., -0.04, 30000.),
+            vec3(35000., -0.04, 30000.),
+            vec3(35000., -0.04, -24000.),
+            WHITE,
+        );
+        for m in land
+            .0
+            .iter_mut()
+            .chain(patches.iter_mut().flat_map(|(_, b)| &mut b.0))
+        {
+            m.texture = Some(tex.clone())
+        }
+        let shade_data: Vec<_> = shadows
+            .iter()
+            .enumerate()
+            .flat_map(|(i, v)| {
+                let [fx, fz] = river.flow[i];
+                [
+                    (255. * v) as u8,
+                    river.strength[i],
+                    (fx as i32 + 128) as u8,
+                    (fz as i32 + 128) as u8,
+                ]
+            })
+            .collect();
+        let shadow_map = Texture2D::from_rgba8(CW as u16, CH as u16, &shade_data);
+        let material = load_material(
+            ShaderSource::Glsl {
+                vertex: include_str!("map.vert"),
+                fragment: include_str!("map.frag"),
+            },
+            MaterialParams {
+                pipeline_params: miniquad::PipelineParams {
+                    depth_test: miniquad::Comparison::LessOrEqual,
+                    depth_write: true,
+                    ..Default::default()
+                },
+                textures: vec![
+                    "Shadows".to_string(),
+                    "Heat".to_string(),
+                    "Detail".to_string(),
+                ],
+                uniforms: vec![
+                    UniformDesc::new("clock", UniformType::Float1),
+                    UniformDesc::new("origin", UniformType::Float2),
+                    UniformDesc::new("eye", UniformType::Float3),
+                ],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        // The material keeps only the raw id, so the world must own the texture to keep it alive.
+        material.set_texture("Shadows", shadow_map.clone());
+        let heat_tex = Texture2D::from_rgba8(HW as u16, HH as u16, &vec![0; HW * HH * 4]);
+        heat_tex.set_filter(FilterMode::Linear);
+        material.set_texture("Heat", heat_tex.clone());
+        let props = load_material(
+            ShaderSource::Glsl {
+                vertex: include_str!("map.vert"),
+                fragment: include_str!("model.frag"),
+            },
+            MaterialParams {
+                pipeline_params: miniquad::PipelineParams {
+                    depth_test: miniquad::Comparison::LessOrEqual,
+                    depth_write: true,
+                    ..Default::default()
+                },
+                uniforms: vec![
+                    UniformDesc::new("eye", UniformType::Float3),
+                    UniformDesc::new("clock", UniformType::Float1),
+                ],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let local = vec![0; DETAIL * DETAIL * 4];
+        let detail = Texture2D::from_rgba8(DETAIL as u16, DETAIL as u16, &local);
+        detail.set_filter(FilterMode::Nearest);
+        material.set_texture("Detail", detail.clone());
+        Self {
+            patches,
+            detail,
+            local,
+            labels: vec![None; 15],
+            heat: vec![0.; HW * HH],
+            heat_bytes: vec![0; HW * HH * 4],
+            heat_tex,
+            _shadow_tex: shadow_map,
+            props,
+            districts: Batch(vec![]),
+            counts: vec![],
+            land,
+            models,
+            heights,
+            tex,
+            pixels,
+            material,
+        }
+    }
+    pub fn update(&mut self, g: &Game, focus: Vec3) {
+        let counts: Vec<_> = g
+            .realms
+            .iter()
+            .map(|r| if r.area > 0 { r.build } else { [0; 4] })
+            .collect();
+        if counts != self.counts {
+            self.districts = Batch(vec![]);
+            for (id, build) in counts.iter().enumerate().skip(1) {
+                for (kind, &count) in build.iter().enumerate() {
+                    for n in 0..count.clamp(0, 128) as usize {
+                        let mut pos = building_pos(id, kind, n);
+                        pos.y = self.heights[tile(pos)];
+                        self.districts.building(pos, kind, team(id));
+                    }
+                }
+            }
+            self.counts = counts
+        }
+        let palette: Vec<_> = (0..g.realms.len())
+            .map(|id| {
+                let c = team(id);
+                if id == 0 {
+                    [0; 3]
+                } else {
+                    [(c.r * 255.) as u8, (c.g * 255.) as u8, (c.b * 255.) as u8]
+                }
+            })
+            .collect();
+        for (i, p) in self.pixels.chunks_exact_mut(4).enumerate() {
+            let id = g.tiles[center(i)] as usize;
+            if id != 255 {
+                p[..3].copy_from_slice(&palette[id]);
+            }
+        }
+        self.tex
+            .update_from_bytes(CW as u32, CH as u32, &self.pixels);
+        let start = |x: f32, max: usize| (x as usize).saturating_sub(DETAIL / 2).min(max - DETAIL);
+        let (x, z) = (start(focus.x, W), start(focus.z, H));
+        for (row, buf) in self.local.chunks_exact_mut(DETAIL * 4).enumerate() {
+            let offset = (row + z) * W + x;
+            for (p, &id) in buf
+                .chunks_exact_mut(4)
+                .zip(&g.tiles[offset..offset + DETAIL])
+            {
+                p[..3].copy_from_slice(&palette[if id == 255 { 0 } else { id as usize }]);
+                p[3] = 0;
+            }
+        }
+        // The spare local alpha channel holds the road bed and its two verges.
+        for road in g.realms.iter().flat_map(|r| &r.routes).filter(|r| r.road) {
+            for pair in road.path.windows(2) {
+                let (a, b) = (coord(pair[0]), coord(pair[1]));
+                let n = a.distance(b).ceil().max(1.) as usize;
+                for step in 0..=n {
+                    let p = a.lerp(b, step as f32 / n as f32);
+                    let (u, v) = (p.x.round() as i32 - x as i32, p.z.round() as i32 - z as i32);
+                    if u < 2 || v < 2 || u >= DETAIL as i32 - 2 || v >= DETAIL as i32 - 2 {
+                        continue;
+                    }
+                    for dz in -2..=2 {
+                        for dx in -2..=2 {
+                            let at = ((v + dz) as usize * DETAIL + (u + dx) as usize) * 4 + 3;
+                            self.local[at] =
+                                self.local[at].max(if dx * dx + dz * dz <= 2 { 255 } else { 95 });
+                        }
+                    }
+                }
+            }
+        }
+        self.detail
+            .update_from_bytes(DETAIL as u32, DETAIL as u32, &self.local);
+        self.material
+            .set_uniform("origin", vec2(x as f32, z as f32));
+        // Fresh conquests glow like embers, then cool over about two seconds.
+        for (h, b) in self
+            .heat
+            .iter_mut()
+            .zip(self.heat_bytes.chunks_exact_mut(4))
+        {
+            if *h > 0. {
+                *h = (*h - 0.028).max(0.);
+                b[0] = (*h * 255.) as u8
+            }
+        }
+        for &code in &g.delta {
+            let i = cell(code / 16);
+            let (x, z) = (i % CW / 2, i / CW / 2);
+            for (dx, dz, k) in [(0, 0, 1.), (1, 0, 0.6), (0, 1, 0.6)] {
+                let j = (z + dz).min(HH - 1) * HW + (x + dx).min(HW - 1);
+                self.heat[j] = (self.heat[j] + 0.35 * k).min(1.);
+                self.heat_bytes[j * 4] = (self.heat[j] * 255.) as u8
+            }
+        }
+        self.heat_tex
+            .update_from_bytes(HW as u32, HH as u32, &self.heat_bytes);
+        self.place_labels(g);
+    }
+    fn place_labels(&mut self, g: &Game) {
+        let n = g.realms.len();
+        let mut sum = vec![(0f64, 0f64, 0f64); n];
+        const STEP: usize = 24;
+        for z in (0..H).step_by(STEP) {
+            for x in (0..W).step_by(STEP) {
+                let id = g.tiles[z * W + x] as usize;
+                if id == 0 || id >= n {
+                    continue;
+                }
+                let s = &mut sum[id];
+                *s = (s.0 + x as f64, s.1 + z as f64, s.2 + 1.);
+            }
+        }
+        let mut stray = vec![];
+        for id in 1..n {
+            let (sx, sz, c) = sum[id];
+            if c < 1. || g.realms[id].area == 0 {
+                self.labels[id] = None;
+                continue;
+            }
+            let at = vec3((sx / c) as f32, 0., (sz / c) as f32);
+            if g.tiles[tile(at)] as usize != id {
+                stray.push((id, at));
+            }
+            self.labels[id] = Some(Label {
+                at,
+                radius: (g.realms[id].area as f32).sqrt() * 0.5,
+            })
+        }
+        // A crescent-shaped realm can have its centroid outside itself: snap to the closest owned tile.
+        for (id, at) in stray {
+            let mut best = (f32::MAX, at);
+            for z in (0..H).step_by(STEP) {
+                for x in (0..W).step_by(STEP) {
+                    if g.tiles[z * W + x] as usize == id {
+                        let p = vec3(x as f32, 0., z as f32);
+                        let d = p.distance_squared(at);
+                        if d < best.0 {
+                            best = (d, p)
+                        }
+                    }
+                }
+            }
+            if let Some(l) = &mut self.labels[id] {
+                l.at = best.1
+            }
+        }
+        for l in self.labels.iter_mut().flatten() {
+            l.at.y = self.heights[tile(l.at)];
+        }
+    }
+    pub fn draw(&self, t: f32, g: &Game, eye: Vec3, focus: Vec3, lerp: f32, armies: &[Army]) {
+        let extra = lerp * SAIL;
+        self.material.set_uniform("clock", t);
+        self.material.set_uniform("eye", eye);
+        self.props.set_uniform("eye", eye);
+        self.props.set_uniform("clock", t);
+        gl_use_material(&self.material);
+        for m in &self.land.0 {
+            draw_mesh(m)
+        }
+        let range = eye.distance(focus) * 1.9 + 500.;
+        for (at, b) in &self.patches {
+            if range < 6200. && at.distance(focus) < range {
+                for m in &b.0 {
+                    draw_mesh(m)
+                }
+            }
+        }
+        gl_use_material(&self.props);
+        if range < 6200. {
+            for m in &self.models.0 {
+                draw_mesh(m)
+            }
+            for m in &self.districts.0 {
+                draw_mesh(m)
+            }
+        }
+        let mut ships = Batch(vec![]);
+        for (x, z) in [
+            (162., 184.),
+            (140., 389.),
+            (330., 548.),
+            (650., 539.),
+            (816., 411.),
+            (832., 218.),
+            (530., 106.),
+            (376., 41.),
+            (124., 307.),
+            (250., 468.),
+            (703., 62.),
+            (890., 251.),
+            (95., 328.),
+        ] {
+            let (x, z) = (x * 15., z * 15.);
+            let q = vec3(
+                x + 9. * (t * 0.12 + z).sin(),
+                0.48 + 0.22 * (t * 1.8 + x).cos(),
+                z + 3. * (t * 0.14 + x).cos(),
+            );
+            if MAP[tile(q)] != 255 {
+                continue;
+            }
+            let a = q - Vec3::X * 5.;
+            let b = q + Vec3::X * 5.;
+            let c = q - Vec3::Z * 2.;
+            let d = q + Vec3::Z * 2.;
+            for (u, v) in [(a, c), (b, c), (a, d), (b, d)] {
+                ships.quad(u, v, v + Vec3::Y * 1.5, u + Vec3::Y * 2., rgb(0x6e4134));
+                ships.tri(
+                    u + Vec3::Y * 2.,
+                    v + Vec3::Y * 1.5,
+                    q + Vec3::Y * 1.5,
+                    rgb(0xedab5a),
+                )
+            }
+            ships.tower(q, 0.22, 0.18, 12., 5, rgb(0x492d25));
+            ships.tri(
+                q + vec3(0., 11., 0.),
+                q + vec3(-4.5, 3., 0.),
+                q + vec3(-0.35, 3., 1.),
+                rgb(0xfff8d9),
+            );
+            ships.tri(
+                q + vec3(0., 10., 0.),
+                q + vec3(4., 3., 0.),
+                q + vec3(0.35, 3., 1.),
+                rgb(0xffe8ae),
+            );
+            ships.tri(
+                q + vec3(0., 12., 0.),
+                q + vec3(3., 11., 0.),
+                q + vec3(0., 10., 0.),
+                rgb(0xff6435),
+            );
+        }
+        // Star forts: five bastions of pale stone around a keep flying the owner's colors.
+        let mut forts = Batch(vec![]);
+        for (id, r) in g.realms.iter().enumerate().skip(1) {
+            for &f in &r.forts {
+                let c = coord(f);
+                let ground = |p: Vec3| vec3(p.x, self.heights[tile(p)].max(0.2), p.z);
+                let star: Vec<Vec3> = (0..10)
+                    .map(|k| {
+                        let ang = k as f32 / 10. * std::f32::consts::TAU + 0.3;
+                        let rad = if k % 2 == 0 { 11. } else { 6.6 };
+                        ground(c + vec3(ang.cos(), 0., ang.sin()) * rad)
+                    })
+                    .collect();
+                let stone = rgb(0xb9ae9b);
+                let top = rgb(0xdcd3c2);
+                for k in 0..10 {
+                    let (p, q) = (star[k], star[(k + 1) % 10]);
+                    let (pi, qi) = (c + (p - c) * 0.8, c + (q - c) * 0.8);
+                    let (pi, qi) = (vec3(pi.x, p.y, pi.z), vec3(qi.x, q.y, qi.z));
+                    let up = Vec3::Y * 3.2;
+                    forts.quad(
+                        p - Vec3::Y,
+                        q - Vec3::Y,
+                        q + up,
+                        p + up,
+                        shade(stone, 0.85 + 0.05 * (k % 3) as f32),
+                    );
+                    forts.quad(
+                        pi + up,
+                        qi + up,
+                        qi - Vec3::Y,
+                        pi - Vec3::Y,
+                        shade(stone, 0.7),
+                    );
+                    forts.quad(p + up, q + up, qi + up, pi + up, top);
+                    if k % 2 == 0 {
+                        forts.tower(p, 1.5, 1.2, 5.2, 6, stone);
+                        forts.tower(p + Vec3::Y * 5.2, 1.6, 0., 2.2, 6, shade(team(id), 0.85));
+                    }
+                }
+                let keep = ground(c);
+                let yard = keep.y + 0.35;
+                for k in 0..10 {
+                    let (p, q) = (star[k], star[(k + 1) % 10]);
+                    let (p, q) = (c + (p - c) * 0.8, c + (q - c) * 0.8);
+                    forts.tri(
+                        vec3(c.x, yard, c.z),
+                        vec3(q.x, yard.max(q.y + 0.35), q.z),
+                        vec3(p.x, yard.max(p.y + 0.35), p.z),
+                        rgb(0xc9b994),
+                    );
+                }
+                forts.tower(keep - Vec3::Y, 3., 2.6, 9.5, 4, stone);
+                forts.tower(keep + Vec3::Y * 8.5, 3.5, 0., 4.2, 4, team(id));
+                forts.tower(keep + Vec3::Y * 11., 0.15, 0.12, 7., 4, rgb(0x3b241b));
+                let p = keep + Vec3::Y * 17.5;
+                for j in 0..3 {
+                    let a = |k: f32| p + vec3(k * 1.3, -k * 0.08, (t * 4. - k).sin() * k * 0.3);
+                    let (b, e) = (a(j as f32), a(j as f32 + 1.));
+                    forts.quad(
+                        b,
+                        e,
+                        e - Vec3::Y * 2.6,
+                        b - Vec3::Y * 2.6,
+                        shade(team(id), 1. + 0.2 * (t * 4. - j as f32).cos()),
+                    );
+                }
+            }
+        }
+        for m in &forts.0 {
+            draw_mesh(m)
+        }
+        // Troop transports: a dark hull, a sail in the realm's colors and a white wake.
+        for (id, r) in g.realms.iter().enumerate().skip(1) {
+            for f in &r.fleets {
+                let (x, z, dx, dz) = f.locate(extra);
+                let fwd = vec3(dx, 0., dz).normalize_or(Vec3::X);
+                let side = vec3(-fwd.z, 0., fwd.x);
+                let s = 0.85 + (f.troops.max(1) as f32).log10() * 0.13;
+                let q = vec3(x, 0.55 + 0.25 * (t * 2.3 + x * 0.1).sin(), z);
+                let roll = side * (0.18 * (t * 1.7 + z * 0.1).sin()) + Vec3::Y;
+                let bow = q + fwd * 7.5 * s + Vec3::Y * 0.6 * s;
+                let (sl, sr) = (
+                    q - fwd * 5. * s - side * 2.6 * s,
+                    q - fwd * 5. * s + side * 2.6 * s,
+                );
+                let (ml, mr) = (q + fwd * s - side * 2.9 * s, q + fwd * s + side * 2.9 * s);
+                let up = roll * 1.7 * s;
+                let keel = q - Vec3::Y * 0.4;
+                let wood = rgb(0x5a3426);
+                for (a, b) in [(sl, ml), (ml, bow), (bow, mr), (mr, sr), (sr, sl)] {
+                    ships.quad(a, b, b + up, a + up, wood);
+                    ships.tri(a, b, keel, rgb(0x3c2219));
+                }
+                let deck = rgb(0xb07c4f);
+                ships.tri(sl + up, ml + up, mr + up, deck);
+                ships.tri(sl + up, mr + up, sr + up, deck);
+                ships.tri(ml + up, bow + up, mr + up, deck);
+                let mast = q + up;
+                ships.tower(mast, 0.3 * s, 0.22 * s, 14. * s, 5, rgb(0x3b241b));
+                let colors = team(id);
+                let belly = fwd * 1.4 * s;
+                for (lo, hi, w) in [(3.5, 12.5, 4.4), (12.5, 14.5, 2.2)] {
+                    let (a, b) = (
+                        mast + roll * lo * s - side * w * s,
+                        mast + roll * lo * s + side * w * s,
+                    );
+                    let (c, d) = (
+                        mast + roll * hi * s + side * w * 0.8 * s,
+                        mast + roll * hi * s - side * w * 0.8 * s,
+                    );
+                    let mid = (a + b + c + d) * 0.25 + belly;
+                    ships.tri(a, b, mid, shade(colors, 0.85));
+                    ships.tri(b, c, mid, shade(colors, 1.1));
+                    ships.tri(c, d, mid, shade(colors, 1.15));
+                    ships.tri(d, a, mid, shade(colors, 0.9));
+                }
+                let top = mast + roll * 14.5 * s;
+                let wave = (t * 6. + x).sin() * 0.8;
+                ships.tri(
+                    top,
+                    top - fwd * 5. * s + side * wave + Vec3::Y * 0.4,
+                    top - Vec3::Y * 1.4 * s,
+                    colors,
+                );
+                // Wake fans out behind the stern.
+                let stern = q - fwd * 5. * s + Vec3::Y * 0.1;
+                let foam = Color::new(0.72, 0.9, 0.95, 1.);
+                for k in [-1., 1.] {
+                    for (a, b, w) in [(0., 6., 0.9), (7., 12., 0.6), (13., 17., 0.35)] {
+                        let len = (t * 3. + a).rem_euclid(1.) * 0.4 + 0.8;
+                        ships.tri(
+                            stern - fwd * a * s + side * k * (1.6 + a * 0.4) * s,
+                            stern - fwd * b * len * s + side * k * (1.6 + b * 0.4 + w) * s,
+                            stern - fwd * b * len * s + side * k * (1.6 + b * 0.4) * s,
+                            foam,
+                        );
+                    }
+                }
+                ships.tri(
+                    bow - Vec3::Y * 0.5,
+                    bow - fwd * 3. * s + side * 3.5 * s - Vec3::Y * 0.5,
+                    bow - fwd * 3. * s - side * 3.5 * s - Vec3::Y * 0.5,
+                    foam,
+                );
+            }
+        }
+        let near = |x: f32, z: f32| vec2(x - eye.x, z - eye.z).length() < 1900.;
+        // Ports: a pier into the sea, a warehouse, a crane and a lighthouse in the owner's colors.
+        for (id, r) in g.realms.iter().enumerate().skip(1) {
+            for &p in &r.ports {
+                let c = coord(p);
+                if !near(c.x, c.z) {
+                    continue;
+                }
+                let mut out = Vec3::ZERO;
+                for dz in -4i32..=4 {
+                    for dx in -4i32..=4 {
+                        let i = (p as i64 + dx as i64 + dz as i64 * W as i64) as usize;
+                        if i < MAP.len() && MAP[i] == 255 {
+                            out += vec3(dx as f32, 0., dz as f32)
+                        }
+                    }
+                }
+                let fwd = out.normalize_or(Vec3::X);
+                let side = vec3(-fwd.z, 0., fwd.x);
+                let h = self.heights[p].max(0.6);
+                let mark = ships.mark();
+                let base = vec3(c.x, h, c.z);
+                let deck = |k: f32| vec3(c.x + fwd.x * k, 0.9, c.z + fwd.z * k);
+                let plank = rgb(0x8d6544);
+                let (a, b) = (deck(-1.) - side * 1.6, deck(14.) - side * 1.6);
+                let (d, e) = (deck(-1.) + side * 1.6, deck(14.) + side * 1.6);
+                ships.quad(a, b, e, d, plank);
+                ships.quad(
+                    a - Vec3::Y * 1.4,
+                    b - Vec3::Y * 1.4,
+                    b,
+                    a,
+                    shade(plank, 0.7),
+                );
+                ships.quad(
+                    e - Vec3::Y * 1.4,
+                    d - Vec3::Y * 1.4,
+                    d,
+                    e,
+                    shade(plank, 0.7),
+                );
+                for k in [3., 8., 13.] {
+                    for sd in [-1.4, 1.4] {
+                        ships.tower(
+                            deck(k) + side * sd - Vec3::Y * 2.,
+                            0.3,
+                            0.3,
+                            2.2,
+                            4,
+                            rgb(0x5a3a26),
+                        );
+                    }
+                }
+                ships.house(base - fwd * 4. + side * 3., 2.6, 2.4, shade(team(id), 0.9));
+                ships.house(base - fwd * 4. - side * 2.5, 2.1, 1.8, rgb(0xa85a3c));
+                // Crane at the pier head.
+                let foot = deck(11.) + side * 1.2;
+                ships.tower(foot, 0.35, 0.3, 7., 4, rgb(0x5a3a26));
+                let tip = foot + Vec3::Y * 7. + fwd * 4.;
+                ships.quad(
+                    foot + Vec3::Y * 6.6,
+                    foot + Vec3::Y * 7.,
+                    tip + Vec3::Y * 0.4,
+                    tip,
+                    rgb(0x5a3a26),
+                );
+                ships.quad(
+                    tip,
+                    tip + side * 0.12,
+                    tip + side * 0.12 - Vec3::Y * 3.,
+                    tip - Vec3::Y * 3.,
+                    rgb(0x2b2b2b),
+                );
+                // Lighthouse with a beacon that turns.
+                let lh = base + fwd * 1.5 - side * 5.5;
+                ships.tower(lh, 1.5, 1.1, 10., 8, rgb(0xf2ece0));
+                ships.tower(lh + Vec3::Y * 3.5, 1.38, 1.32, 1.6, 8, team(id));
+                ships.tower(lh + Vec3::Y * 10., 1.25, 1.25, 1.6, 6, rgb(0xffe6a0));
+                ships.tower(lh + Vec3::Y * 11.6, 1.5, 0., 1.6, 6, shade(team(id), 0.8));
+                let beam = (t * 1.4).sin() * fwd + (t * 1.4).cos() * side;
+                let lamp = lh + Vec3::Y * 10.8;
+                ships.tri(
+                    lamp,
+                    lamp + beam * 9. + Vec3::Y * 1.2,
+                    lamp + beam * 9. - Vec3::Y * 0.6,
+                    Color::new(1., 0.95, 0.7, 1.),
+                );
+                ships.scale_since(mark, vec3(c.x, 0.9, c.z), 1.4);
+            }
+        }
+        // Merchants: small cogs with cream sails striped in the owner's colors; wagons overland.
+        for (id, r) in g.realms.iter().enumerate().skip(1) {
+            let colors = team(id);
+            for rt in &r.routes {
+                for &d in &rt.ships {
+                    let (x, z, dx, dz) = along(
+                        &rt.path,
+                        (d + lerp * g.merchant_speed(rt.sea)).min(rt.length),
+                    );
+                    if !near(x, z) {
+                        continue;
+                    }
+                    let fwd = vec3(dx, 0., dz).normalize_or(Vec3::X);
+                    let side = vec3(-fwd.z, 0., fwd.x);
+                    let mark = ships.mark();
+                    let pivot = if rt.sea {
+                        vec3(x, 0.4, z)
+                    } else {
+                        vec3(x, self.heights[tile(vec3(x, 0., z))].max(0.3), z)
+                    };
+                    if rt.sea {
+                        let q = vec3(x, 0.5 + 0.2 * (t * 2.1 + x * 0.1).sin(), z);
+                        let up = Vec3::Y * 1.3;
+                        let (bow, sl, sr) = (
+                            q + fwd * 5.5 + Vec3::Y * 0.5,
+                            q - fwd * 3.8 - side * 2.,
+                            q - fwd * 3.8 + side * 2.,
+                        );
+                        let (ml, mr) = (q + fwd * 0.8 - side * 2.3, q + fwd * 0.8 + side * 2.3);
+                        let keel = q - Vec3::Y * 0.4;
+                        for (a, b) in [(sl, ml), (ml, bow), (bow, mr), (mr, sr), (sr, sl)] {
+                            ships.quad(a, b, b + up, a + up, rgb(0x7a4b32));
+                            ships.tri(a, b, keel, rgb(0x4a2c1e));
+                        }
+                        ships.tri(sl + up, ml + up, mr + up, rgb(0xc18f5f));
+                        ships.tri(sl + up, mr + up, sr + up, rgb(0xc18f5f));
+                        ships.tri(ml + up, bow + up, mr + up, rgb(0xc18f5f));
+                        ships.tower(q - fwd * 2. + up, 0.8, 0.8, 1.1, 4, rgb(0x9b6b3e));
+                        let mast = q + up;
+                        ships.tower(mast, 0.2, 0.15, 9.5, 4, rgb(0x3b241b));
+                        let belly = fwd * 0.9;
+                        let (a, b) = (
+                            mast + Vec3::Y * 2.5 - side * 3.,
+                            mast + Vec3::Y * 2.5 + side * 3.,
+                        );
+                        let (c, e) = (
+                            mast + Vec3::Y * 8.5 + side * 2.6,
+                            mast + Vec3::Y * 8.5 - side * 2.6,
+                        );
+                        let mid = (a + b + c + e) * 0.25 + belly;
+                        ships.tri(a, b, mid, rgb(0xe8dfc6));
+                        ships.tri(b, c, mid, rgb(0xf6efdc));
+                        ships.tri(c, e, mid, rgb(0xf6efdc));
+                        ships.tri(e, a, mid, rgb(0xe8dfc6));
+                        let s0 = mast + Vec3::Y * 5.2 + belly * 0.9;
+                        ships.quad(
+                            s0 - side * 2.9,
+                            s0 + side * 2.9,
+                            s0 + side * 2.9 + Vec3::Y * 1.2,
+                            s0 - side * 2.9 + Vec3::Y * 1.2,
+                            colors,
+                        );
+                    } else {
+                        let q = vec3(x, self.heights[tile(vec3(x, 0., z))].max(0.3), z);
+                        let bob = (t * 7. + x).sin().abs() * 0.15;
+                        let q = q + Vec3::Y * bob;
+                        // Wagon bed, canopy and a horse ahead.
+                        let (a, b) = (q - fwd * 2.2 - side * 1.2, q + fwd * 2.2 - side * 1.2);
+                        let (c, e) = (q + fwd * 2.2 + side * 1.2, q - fwd * 2.2 + side * 1.2);
+                        let lift = Vec3::Y * 1.2;
+                        ships.quad(a + lift, b + lift, c + lift, e + lift, rgb(0x8a5a3a));
+                        for (u, v) in [(a, b), (b, c), (c, e), (e, a)] {
+                            ships.quad(
+                                u + lift * 0.5,
+                                v + lift * 0.5,
+                                v + lift * 1.6,
+                                u + lift * 1.6,
+                                rgb(0x6e4630),
+                            );
+                        }
+                        for k in 0..4 {
+                            let ang = std::f32::consts::PI * k as f32 / 4.;
+                            let ang2 = std::f32::consts::PI * (k + 1) as f32 / 4.;
+                            let arc =
+                                |g: f32| side * (-g.cos() * 1.3) + Vec3::Y * (1.9 + g.sin() * 1.6);
+                            ships.quad(
+                                q - fwd * 2. + arc(ang),
+                                q + fwd * 2. + arc(ang),
+                                q + fwd * 2. + arc(ang2),
+                                q - fwd * 2. + arc(ang2),
+                                if k % 2 == 0 {
+                                    rgb(0xf1e8d2)
+                                } else {
+                                    shade(colors, 1.1)
+                                },
+                            );
+                        }
+                        let horse = q + fwd * 4.5;
+                        ships.tower(horse + Vec3::Y * 1.1, 0.7, 0.6, 1.3, 4, rgb(0x6b4a33));
+                        ships.tower(
+                            horse + fwd * 1.2 + Vec3::Y * 2.,
+                            0.4,
+                            0.3,
+                            1.2,
+                            4,
+                            rgb(0x5a3e2a),
+                        );
+                    }
+                    ships.scale_since(mark, pivot, if rt.sea { 1.35 } else { 1.8 });
+                }
+            }
+        }
+        // Warships: two masts of square sails, gunports, and broadsides when an enemy is in range.
+        for (id, r) in g.realms.iter().enumerate().skip(1) {
+            let colors = team(id);
+            for w in &r.warships {
+                let (x, z, dx, dz) = w.locate(lerp * WARSHIP_SPEED);
+                if !near(x, z) {
+                    continue;
+                }
+                let fwd = vec3(dx, 0., dz).normalize_or(Vec3::X);
+                let side = vec3(-fwd.z, 0., fwd.x);
+                let s = 1.5;
+                let q = vec3(x, 0.5 + 0.22 * (t * 1.9 + x * 0.1).sin(), z);
+                let roll = side * (0.12 * (t * 1.5 + z * 0.1).sin()) + Vec3::Y;
+                let up = roll * 2.1 * s;
+                let bow = q + fwd * 8. * s + Vec3::Y * 0.8 * s;
+                let (sl, sr) = (
+                    q - fwd * 6. * s - side * 2.5 * s,
+                    q - fwd * 6. * s + side * 2.5 * s,
+                );
+                let (ml, mr) = (
+                    q + fwd * 1.5 * s - side * 2.8 * s,
+                    q + fwd * 1.5 * s + side * 2.8 * s,
+                );
+                let keel = q - Vec3::Y * 0.5;
+                let hull = rgb(0x3f2a20);
+                for (a, b) in [(sl, ml), (ml, bow), (bow, mr), (mr, sr), (sr, sl)] {
+                    ships.quad(a, b, b + up, a + up, hull);
+                    ships.quad(
+                        a + up * 0.78,
+                        b + up * 0.78,
+                        b + up * 0.9,
+                        a + up * 0.9,
+                        shade(colors, 0.75),
+                    );
+                    ships.tri(a, b, keel, rgb(0x2a1a13));
+                }
+                for (a, b) in [(sl, ml), (mr, sr)] {
+                    for k in 1..5 {
+                        let p = a.lerp(b, k as f32 / 5.) + up * 0.5;
+                        let out = (p - q).normalize_or_zero() * 0.05;
+                        ships.quad(
+                            p - fwd * 0.4 + out,
+                            p + fwd * 0.4 + out,
+                            p + fwd * 0.4 + up * 0.15 + out,
+                            p - fwd * 0.4 + up * 0.15 + out,
+                            rgb(0x0d0a08),
+                        );
+                    }
+                }
+                let deck = rgb(0x9c7048);
+                ships.tri(sl + up, ml + up, mr + up, deck);
+                ships.tri(sl + up, mr + up, sr + up, deck);
+                ships.tri(ml + up, bow + up, mr + up, deck);
+                for (k, (off, tall)) in [(2.4, 15.), (-3., 12.5)].iter().enumerate() {
+                    let mast = q + fwd * *off * s + up;
+                    ships.tower(mast, 0.3 * s, 0.22 * s, *tall * s, 5, rgb(0x2f1d15));
+                    for (lo, hi, wd) in [(2.5, 7.5, 4.2), (8., 12., 3.4)] {
+                        if hi > *tall - 1.5 {
+                            continue;
+                        }
+                        let (a, b) = (
+                            mast + roll * lo * s - side * wd * s,
+                            mast + roll * lo * s + side * wd * s,
+                        );
+                        let (c, e) = (
+                            mast + roll * hi * s + side * wd * 0.85 * s,
+                            mast + roll * hi * s - side * wd * 0.85 * s,
+                        );
+                        let mid = (a + b + c + e) * 0.25 + fwd * 1.1 * s;
+                        let sail = if k == 0 { colors } else { shade(colors, 0.92) };
+                        ships.tri(a, b, mid, shade(sail, 0.85));
+                        ships.tri(b, c, mid, shade(sail, 1.08));
+                        ships.tri(c, e, mid, shade(sail, 1.12));
+                        ships.tri(e, a, mid, shade(sail, 0.9));
+                    }
+                    let top = mast + roll * *tall * s;
+                    let wave = (t * 6. + x + k as f32).sin() * 0.8;
+                    ships.tri(
+                        top,
+                        top - fwd * 5. * s + side * wave,
+                        top - Vec3::Y * 1.2 * s,
+                        rgb(0xf6efdc),
+                    );
+                }
+                // Smoke from a damaged ship.
+                if w.hp < WARSHIP_HP / 2 {
+                    for k in 0..3 {
+                        let ph = (t * 0.7 + k as f32 / 3.).fract();
+                        let p = q + up + Vec3::Y * (2. + ph * 14.) + side * (ph * 3.)
+                            - fwd * (k as f32);
+                        let r = 1. + ph * 2.5;
+                        ships.tri(
+                            p - side * r,
+                            p + side * r,
+                            p + Vec3::Y * r * 1.4,
+                            Color::new(0.25, 0.24, 0.24, 1.),
+                        );
+                    }
+                }
+                if let Some(aim) = w.aim {
+                    let tgt = coord(aim);
+                    let towards = (tgt - q).normalize_or_zero();
+                    let k = if towards.dot(side) >= 0. { 1. } else { -1. };
+                    let phase = (t * 1.25 + w.built as f32 * 0.37).fract();
+                    if phase < 0.22 {
+                        for n in 0..4 {
+                            let gun = q
+                                + fwd * (n as f32 * 2.6 - 4.) * s
+                                + side * k * 2.9 * s
+                                + up * 0.55;
+                            let f = 1.
+                                + 2.5 * (1. - phase / 0.22)
+                                + (n as f32 * 1.7 + t * 30.).sin().abs();
+                            ships.tri(
+                                gun,
+                                gun + side * k * f * 1.6 + Vec3::Y * f * 0.5,
+                                gun + side * k * f * 1.6 - Vec3::Y * f * 0.4,
+                                Color::new(1., 0.78, 0.3, 1.),
+                            );
+                            ships.tri(
+                                gun + side * k * 0.5,
+                                gun + side * k * f + Vec3::Y * f * 0.3,
+                                gun + side * k * f + fwd * f * 0.4,
+                                Color::new(1., 0.97, 0.75, 1.),
+                            );
+                        }
+                    }
+                    if phase < 0.7 {
+                        for n in 0..4 {
+                            let gun = q
+                                + fwd * (n as f32 * 2.6 - 4.) * s
+                                + side * k * (3.5 + phase * 7.) * s
+                                + up * 0.6
+                                + Vec3::Y * phase * 3.;
+                            let r = 1.2 + phase * 3.;
+                            ships.tri(
+                                gun - fwd * r,
+                                gun + fwd * r,
+                                gun + Vec3::Y * r,
+                                Color::new(0.82, 0.82, 0.8, 1.),
+                            );
+                        }
+                    }
+                    if (0.3..0.62).contains(&phase) {
+                        let ph = (phase - 0.3) / 0.32;
+                        for n in 0..3 {
+                            let jitter = vec3(
+                                (n as f32 * 3.1 + w.built as f32).sin() * 5.,
+                                0.,
+                                (n as f32 * 1.7).cos() * 5.,
+                            );
+                            let p = vec3(tgt.x, 0.3, tgt.z) + jitter;
+                            let hgt = 7. * (1. - ph) * (ph * 3.).min(1.);
+                            let r = 0.8 + ph * 1.6;
+                            ships.tri(
+                                p - side * r,
+                                p + side * r,
+                                p + Vec3::Y * hgt,
+                                Color::new(0.92, 0.97, 1., 1.),
+                            );
+                            ships.tri(
+                                p - fwd * r,
+                                p + fwd * r,
+                                p + Vec3::Y * hgt * 0.8,
+                                Color::new(0.85, 0.94, 0.98, 1.),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        // Armies: a formation per front with a standard-bearer, met by the defender's line.
+        for army in armies {
+            if !near(army.pos.x, army.pos.z) {
+                continue;
+            }
+            let fwd = (army.target - army.pos).with_y(0.).normalize_or(Vec3::X);
+            let side = vec3(-fwd.z, 0., fwd.x);
+            let n = ((army.troops.max(1) as f32).sqrt() / 3.4).clamp(4., 30.) as usize;
+            let cols = ((n as f32 * 1.6).sqrt().ceil() as usize).max(2);
+            let ground = |p: Vec3| vec3(p.x, self.heights[tile(p)].max(0.25), p.z);
+            for k in 0..n {
+                let (row, col) = (k / cols, k % cols);
+                let off =
+                    side * ((col as f32 - (cols - 1) as f32 * 0.5) * 4.6) - fwd * (row as f32 * 5.);
+                let p = ground(army.pos + off);
+                soldier(
+                    &mut ships,
+                    p,
+                    fwd,
+                    side,
+                    team(army.owner),
+                    t,
+                    k as f32 * 1.7,
+                );
+            }
+            let flag = ground(army.pos + fwd * 4.5 + side * 2.3);
+            ships.tower(flag, 0.25, 0.2, 15., 4, rgb(0x3b241b));
+            let top = flag + Vec3::Y * 14.6;
+            for j in 0..3 {
+                let a = |k: f32| {
+                    top + side * (k * 2.2) + fwd * ((t * 4. - k).sin() * k * 0.4)
+                        - Vec3::Y * k * 0.1
+                };
+                let (b, e) = (a(j as f32), a(j as f32 + 1.));
+                ships.quad(
+                    b,
+                    e,
+                    e - Vec3::Y * 4.,
+                    b - Vec3::Y * 4.,
+                    shade(team(army.owner), 1. + 0.2 * (t * 4. - j as f32).cos()),
+                );
+            }
+            if army.enemy > 0 {
+                let line = (n * 2 / 5).max(3);
+                let front = army.pos + fwd * 15.;
+                for k in 0..line {
+                    let off = side * ((k as f32 - (line - 1) as f32 * 0.5) * 4.6);
+                    soldier(
+                        &mut ships,
+                        ground(front + off),
+                        -fwd,
+                        -side,
+                        team(army.enemy),
+                        t,
+                        k as f32 * 2.3 + 1.,
+                    );
+                }
+                // Steel flashing where the lines meet.
+                for k in 0..3 {
+                    let ph = (t * 2.3 + k as f32 * 0.41).fract();
+                    if ph < 0.25 {
+                        let p = ground(
+                            army.pos
+                                + fwd * 9.
+                                + side * ((k as f32 - 1.) * 7. + (t * 3. + k as f32).sin() * 3.),
+                        ) + Vec3::Y * 4.;
+                        let r = 1.8 * (1. - ph * 4.) + 0.6;
+                        ships.tri(
+                            p - side * r,
+                            p + side * r,
+                            p + Vec3::Y * r * 1.6,
+                            Color::new(1., 0.92, 0.6, 1.),
+                        );
+                        ships.tri(
+                            p - Vec3::Y * r,
+                            p + fwd * r,
+                            p - fwd * r,
+                            Color::new(1., 0.75, 0.3, 1.),
+                        );
+                    }
+                }
+            }
+        }
+        for m in &ships.0 {
+            draw_mesh(m)
+        }
+        for &i in &CAPITALS {
+            let p = coord(i) + vec3(0., self.heights[i] + 29., -1.);
+            let mut flag = Batch(vec![]);
+            for j in 0..6 {
+                let a = |k: f32| p + vec3(k * 1.4, -k * 0.09, (t * 4. - k).sin() * k * 0.32);
+                let b = a(j as f32);
+                let c = a(j as f32 + 1.);
+                flag.quad(
+                    b,
+                    c,
+                    c - Vec3::Y * 4.,
+                    b - Vec3::Y * 4.,
+                    shade(
+                        team(g.tiles[i] as usize),
+                        1. + 0.2 * (t * 4. - j as f32).cos(),
+                    ),
+                )
+            }
+            draw_mesh(&flag.0[0])
+        }
+        gl_use_default_material();
+    }
+}
+
+/// A marching soldier: legs, tunic in the realm's color, head, helmet and spear.
+fn soldier(b: &mut Batch, p: Vec3, fwd: Vec3, side: Vec3, col: Color, t: f32, phase: f32) {
+    let mark = b.mark();
+    let base = p + Vec3::Y * ((t * 8. + phase).sin().abs() * 0.3);
+    b.tower(base, 0.42, 0.36, 1.2, 4, rgb(0x3a3028));
+    b.tower(base + Vec3::Y * 1.2, 0.62, 0.5, 1.4, 4, col);
+    b.tower(base + Vec3::Y * 2.6, 0.34, 0.34, 0.55, 4, rgb(0xe8c39e));
+    b.tower(base + Vec3::Y * 3.1, 0.44, 0., 0.55, 4, rgb(0x9aa0a8));
+    let s0 = base + side * 0.75 + Vec3::Y * 0.4;
+    let s1 = s0 + Vec3::Y * 4.1 + fwd * 0.9;
+    b.quad(s0, s0 + side * 0.14, s1 + side * 0.14, s1, rgb(0x5a3a26));
+    b.tri(
+        s1,
+        s1 + side * 0.14,
+        s1 + Vec3::Y * 0.7 + fwd * 0.15,
+        rgb(0xd6dbe0),
+    );
+    // Shield on the off-hand side.
+    let sh = base - side * 0.7 + Vec3::Y * 1.3 + fwd * 0.2;
+    b.quad(
+        sh - fwd * 0.5,
+        sh + fwd * 0.5,
+        sh + fwd * 0.5 + Vec3::Y * 1.3,
+        sh - fwd * 0.5 + Vec3::Y * 1.3,
+        shade(col, 0.7),
+    );
+    b.scale_since(mark, p, 2.);
+}
+#[derive(Clone)]
+pub struct Army {
+    pub owner: usize,
+    pub enemy: usize,
+    pub island: usize,
+    pub pos: Vec3,
+    pub goal: Vec3,
+    pub target: Vec3,
+    pub troops: i64,
+    pub seen: bool,
+}
+
+// Four radial districts keep a building in the same place as the other districts grow.
+pub fn building_pos(id: usize, kind: usize, n: usize) -> Vec3 {
+    let mut n = n;
+    let mut ring = 0;
+    while n >= 3 + ring * 2 {
+        n -= 3 + ring * 2;
+        ring += 1
+    }
+    let angle = std::f32::consts::FRAC_PI_2
+        * (kind as f32
+            + 0.5
+            + (n as f32 + 1.5).rem_euclid((3 + ring * 2) as f32) / (3 + ring * 2) as f32);
+    coord(CAPITALS[id - 1]) + vec3(angle.sin(), 0., angle.cos()) * (19. + ring as f32 * 11.)
+}
+impl Batch {
+    fn house(&mut self, p: Vec3, r: f32, h: f32, c: Color) {
+        self.tower(p - Vec3::Y, r, r, h + 1., 4, rgb(0xffe4b6));
+        self.tower(p + Vec3::Y * h, r * 1.2, 0., r * 0.94, 4, c);
+        let a = p + vec3(-0.5, 0., r * 0.716);
+        self.quad(
+            a,
+            a + Vec3::X,
+            a + vec3(1., 1.75, 0.),
+            a + Vec3::Y * 1.75,
+            rgb(0x573b38),
+        );
+    }
+    fn building(&mut self, p: Vec3, kind: usize, col: Color) {
+        self.tower(p - Vec3::Y * 1.8, 5.1, 4.85, 2.2, 8, rgb(0xc3a779));
+        let p = p + Vec3::Y * 0.46;
+        match kind {
+            0 => {
+                for j in 0..6 {
+                    let a = p + vec3(-3.6 + j as f32 * 1.23, 0., -3.);
+                    self.quad(
+                        a,
+                        a + Vec3::X,
+                        a + vec3(1., 0., 6.),
+                        a + Vec3::Z * 6.,
+                        if j % 2 == 0 {
+                            rgb(0xffdc60)
+                        } else {
+                            rgb(0xe6a72c)
+                        },
+                    )
+                }
+                let q = p + vec3(-1.5, 0., -1.);
+                self.tower(q, 1.9, 1.4, 5., 8, rgb(0xfff0cd));
+                self.tower(q + Vec3::Y * 5., 1.8, 0., 2., 8, rgb(0xb95233));
+                let hub = q + vec3(0., 4.9, 1.8);
+                for j in 0..4 {
+                    let t = std::f32::consts::FRAC_PI_2 * j as f32 + 0.65;
+                    let v = vec3(t.cos(), t.sin(), 0.);
+                    let side = vec3(-v.y, v.x, 0.);
+                    self.quad(
+                        hub,
+                        hub + v * 3.8,
+                        hub + v * 3.8 + side * 0.85,
+                        hub + side * 0.2,
+                        rgb(0xfff8da),
+                    )
+                }
+            }
+            1 => {
+                self.house(p + vec3(-2., 0., 0.), 2.5, 3.2, rgb(0xc45334));
+                self.house(p + vec3(1.7, 0., -1.5), 2.4, 4.6, rgb(0xdf7540));
+                self.house(p + vec3(1.6, 0., 2.), 1.9, 2.8, rgb(0xa33d2b));
+            }
+            2 => {
+                for x in [-3., 3.] {
+                    for z in [-2., 2.] {
+                        self.tower(p + vec3(x, 0., z), 0.25, 0.24, 3., 4, rgb(0x633d25))
+                    }
+                }
+                for j in 0..8 {
+                    let peak = p + vec3(-4. + j as f32, 4.5, 0.);
+                    let c = if j % 2 == 0 {
+                        rgb(0xe33e43)
+                    } else {
+                        rgb(0xfff1c2)
+                    };
+                    for z in [-3., 3.] {
+                        let end = peak + vec3(0., -1.8, z);
+                        self.quad(peak, peak + Vec3::X, end + Vec3::X, end, c)
+                    }
+                }
+                for x in [-2., 0., 2.] {
+                    self.tower(p + vec3(x, 0., 2.), 1.3, 1.3, 1.3, 4, rgb(0xbe752b))
+                }
+            }
+            _ => {
+                self.house(p, 4.3, 3.7, rgb(0x414969));
+                for x in [-3., 3.] {
+                    let q = p + vec3(x, 0., 2.8);
+                    self.tower(q, 1.4, 1.4, 5., 6, rgb(0xbdb9ac));
+                    self.tower(q + Vec3::Y * 5., 1.6, 0., 2., 6, col)
+                }
+                self.tower(p, 0.18, 0.18, 10., 4, rgb(0x493121));
+                let a = p + Vec3::Y * 10.;
+                self.quad(
+                    a,
+                    a + Vec3::X * 3.,
+                    a + vec3(3., -2., 0.),
+                    a - Vec3::Y * 2.,
+                    col,
+                )
+            }
+        }
+    }
+}
