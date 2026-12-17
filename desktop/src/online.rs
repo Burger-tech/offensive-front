@@ -81,11 +81,13 @@ impl Host {
         let address = rand::thread_rng()
             .gen_range(100_000_000_000u64..1_000_000_000_000)
             .to_string();
+        Self::reopen(address)
+    }
+    pub fn reopen(address: String) -> io::Result<Self> {
         Ok(Self {
-            listener: None,
             online: Some(Session::start(address.clone(), None)?),
             address,
-            guests: (0..=N).map(|_| None).collect(),
+            ..Self::default()
         })
     }
     pub fn status(&self) -> i32 {
@@ -99,7 +101,7 @@ impl Client {
         }
         let (mut wire, pipe) = pair();
         wire._online = Some(Session::start(code.into(), Some(pipe))?);
-        Ok(Self(wire))
+        Self::identify(wire, super::token(code.into()))
     }
 }
 

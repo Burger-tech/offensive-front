@@ -1,15 +1,20 @@
 //! Browser transport for the same ordered packets and seat rules as native LAN.
-use super::{io, mpsc, Client, Host, N};
+use super::{io, mpsc, Client, Host};
 
 #[link(wasm_import_module = "env")]
 extern "C" {
     fn room_start(code: f64) -> f64;
+    fn room_time() -> f64;
     fn room_status() -> i32;
     fn room_accept() -> i32;
     fn room_close(id: i32);
     fn room_size(id: i32) -> i32;
     fn room_read(id: i32, dst: *mut u8, size: usize);
     fn room_send(id: i32, data: *const u8, size: usize) -> bool;
+}
+
+pub(super) fn now() -> f64 {
+    unsafe { room_time() }
 }
 
 // 0 owns the host listener, 1 is the guest's outbound connection.
@@ -43,14 +48,23 @@ impl Drop for Wire {
 }
 impl Host {
     pub fn bind(_: u16) -> io::Result<Self> {
-        let code = unsafe { room_start(0.) };
+        Self::start(0.)
+    }
+    pub fn reopen(address: String) -> io::Result<Self> {
+        Self::start(
+            -address
+                .parse::<f64>()
+                .map_err(|_| io::ErrorKind::InvalidInput)?,
+        )
+    }
+    fn start(request: f64) -> io::Result<Self> {
+        let code = unsafe { room_start(request) };
         if code <= 0. {
             return Err(io::ErrorKind::NotConnected.into());
         }
-        Ok(Self {
-            guests: (0..=N).map(|_| None).collect(),
-            address: code.to_string(),
-        })
+        let mut host = Self::default();
+        host.address = code.to_string();
+        Ok(host)
     }
     pub fn status(&self) -> i32 {
         unsafe { room_status() }

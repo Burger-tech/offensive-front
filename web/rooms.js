@@ -9,6 +9,20 @@
     room.links.clear();
     room.peer.destroy();
   }
+  const identities = new Map();
+  function identify(code, conn) {
+    const key = protocol + code;
+    let token = identities.get(key);
+    try { token ??= JSON.parse(sessionStorage.getItem(key)); } catch {}
+    if (!Array.isArray(token) || token.length !== 16 ||
+        !token.every(x => Number.isInteger(x) && x >= 0 && x <= 255)) {
+      token = Array.from(crypto.getRandomValues(new Uint8Array(16)));
+    }
+    identities.set(key, token);
+    try { sessionStorage.setItem(key, JSON.stringify(token)); } catch {}
+    const packet = new TextEncoder().encode(JSON.stringify(token));
+    try { send(conn, packet); } catch { conn.close(); }
+  }
   function attach(room, conn, id) {
     if (room.closed || conn.serialization !== 'raw' || !conn.reliable || room.links.size >= 13) {
       conn.close();
@@ -21,6 +35,10 @@
       conn.close();
       if (id === 1) stop(room);
     };
+    conn.on('open', () => {
+      link.lastData = performance.now();
+      if (id === 1) identify(room.code, conn);
+    });
     conn.on('close', drop);
     conn.on('error', drop);
     setTimeout(() => { if (!conn.open) drop(); }, 25000);
@@ -29,6 +47,7 @@
     const max = id === 1 ? 16000000 : 4096;
     let packet, offset = 0;
     conn.on('data', data => {
+      link.lastData = performance.now();
       if (!(data instanceof ArrayBuffer)) return drop();
       if (!packet) {
         if (data.byteLength !== 4) return drop();
@@ -50,8 +69,10 @@
   }
   function start(code) {
     stop(current);
-    const host = !code;
-    if (host) {
+    // A negative request asks signaling to reclaim the original host ID.
+    const host = code <= 0;
+    code = Math.abs(code);
+    if (!code) {
       const [a,b] = crypto.getRandomValues(new Uint32Array(2));
       code = 100000000000 + (a % 900000) * 1000000 + b % 1000000;
     }
@@ -78,7 +99,14 @@
     setTimeout(() => { if (!peer.open && !room.links.size) stop(room); }, 25000);
     return code;
   }
+  function send(conn, bytes) {
+    const header = new DataView(new ArrayBuffer(4));
+    header.setUint32(0, bytes.length);
+    conn.send(header.buffer);
+    for (let i = 0; i < bytes.length; i += chunk) conn.send(bytes.slice(i,i+chunk).buffer);
+  }
   Object.assign(importObject.env, {
+    room_time: () => performance.now() / 1000,
     room_invite() {
       // Prefill only: opening an invitation must not initiate a peer connection.
       const match = /^#join=([1-9]\d{11})$/.exec(location.hash);
@@ -119,6 +147,9 @@
       if (current.closed) return -1;
       const link = current.links.get(id);
       if (!link && id !== 1) return -1;
+      // Abrupt tab termination need not close SCTP promptly. Even paused hosts
+      // publish snapshots, and guests ping every three seconds.
+      if (link?.conn.open && !link.queue.length && performance.now() - link.lastData > 15000) return -1;
       return link?.queue[0]?.length ?? 0;
     },
     room_read(id, ptr, size) {
@@ -134,13 +165,8 @@
         conn.close();
         return false;
       }
-      const header = new DataView(new ArrayBuffer(4));
-      header.setUint32(0, size);
       try {
-        conn.send(header.buffer);
-        for (let i = 0; i < size; i += chunk) {
-          conn.send(wasm_memory.buffer.slice(ptr+i, ptr+Math.min(i+chunk,size)));
-        }
+        send(conn, new Uint8Array(wasm_memory.buffer, ptr, size));
         return true;
       } catch { conn.close(); return false; }
     }

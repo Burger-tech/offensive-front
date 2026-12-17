@@ -1399,8 +1399,6 @@ impl<'a> Ui<'a> {
                         2 => format!("Hosting at {}  /  TCP 5175", h.address),
                         _ => "Opening room…".to_string(),
                     }
-                } else if a.id == 1 {
-                    "Connecting to host…".to_string()
                 } else {
                     format!("Guest on {}", a.addr)
                 };
@@ -1442,7 +1440,9 @@ impl<'a> Ui<'a> {
                 }
             } else {
                 self.text(
-                    if cfg!(target_arch = "wasm32") {
+                    if a.recovery.is_some() {
+                        "Rejoin below, or recover only if the host is gone."
+                    } else if cfg!(target_arch = "wasm32") {
                         "Private room • up to 14 players • host stays online"
                     } else {
                         "Cross-play • 14 seats • browser and desktop"
@@ -1453,7 +1453,11 @@ impl<'a> Ui<'a> {
                     FAINT,
                 );
                 if self.button(
-                    "Host online room",
+                    if a.recovery.is_some() {
+                        "Recover as host"
+                    } else {
+                        "Host online room"
+                    },
                     x + 32.,
                     y + 126.,
                     if cfg!(target_arch = "wasm32") {
@@ -1463,7 +1467,11 @@ impl<'a> Ui<'a> {
                     },
                     true,
                 ) {
-                    a.host(true)
+                    if a.recovery.is_some() {
+                        a.recover()
+                    } else {
+                        a.host(true)
+                    }
                 }
                 #[cfg(not(target_arch = "wasm32"))]
                 if self.button("Host LAN", x + 278., y + 126., 196., false) {

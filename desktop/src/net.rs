@@ -1,6 +1,7 @@
 // The desktop host owns the simulation. A guest only sends orders for its assigned seat.
 use crate::{game::*, trade::Exchange};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use std::{io, sync::mpsc};
 #[cfg(not(target_arch = "wasm32"))]
@@ -31,6 +32,8 @@ pub struct State {
     pub runs: Option<Vec<(usize, usize)>>,
     pub fresh: bool,
     pub rejected: bool,
+    // Only the designated successor receives these one-way seat verifiers.
+    pub recovery: Option<Recovery>,
 }
 // LAN and WebRTC (including wasm) share this snapshot decoder.
 fn valid_diplomacy(realms: &[Realm], now: u64) -> bool {
@@ -142,18 +145,54 @@ use rtc::Wire;
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "online.rs"]
 mod online;
+const GRACE: f64 = 30.;
+type Token = [u8; 16];
+type Verifier = [u8; 32];
+#[derive(Serialize, Deserialize, Clone, Default)]
+pub struct Recovery([Option<(Verifier, f64)>; N + 1]);
+
+#[cfg(not(target_arch = "wasm32"))]
+fn now() -> f64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_secs_f64()
+}
+#[cfg(target_arch = "wasm32")]
+fn now() -> f64 {
+    rtc::now()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn token(address: String) -> Token {
+    // App resets on leave; keep identities for this process, scoped to each host.
+    static TOKENS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, Token>>> =
+        std::sync::OnceLock::new();
+    *TOKENS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap()
+        .entry(address)
+        .or_insert_with(rand::random)
+}
+
 struct Guest {
     sent_replay: bool,
+    verifier: Option<Verifier>,
     wire: Wire,
     fresh: bool,
     rejected: bool,
 }
+#[derive(Default)]
 pub struct Host {
     #[cfg(not(target_arch = "wasm32"))]
     listener: Option<TcpListener>,
     #[cfg(not(target_arch = "wasm32"))]
     online: Option<online::Session>,
-    guests: Vec<Option<Guest>>,
+    guests: [Option<Guest>; N + 1],
+    pending: Vec<(Wire, f64)>,
+    holds: [Option<(Verifier, f64)>; N + 1],
     pub address: String,
 }
 impl Host {
@@ -170,9 +209,8 @@ impl Host {
             .unwrap_or("Use LAN IP".into());
         Ok(Self {
             listener: Some(listener),
-            online: None,
-            guests: (0..=N).map(|_| None).collect(),
             address,
+            ..Self::default()
         })
     }
     pub fn poll(&mut self, g: &mut Game, human: &mut [bool], market: &mut Exchange) {
@@ -187,30 +225,116 @@ impl Host {
         };
         #[cfg(target_arch = "wasm32")]
         let incoming = Wire::accept();
+        let time = now();
         if let Some(wire) = incoming {
-            if let Some(i) = (2..=N).find(|&i| self.guests[i].is_none() && g.realms[i].area > 0) {
-                self.guests[i] = Some(Guest {
-                    sent_replay: false,
-                    wire,
-                    fresh: true,
-                    rejected: false,
-                });
-                human[i] = true;
+            if self.pending.len() < N {
+                self.pending.push((wire, time));
             }
         }
-        for i in 2..=N {
+        for i in 1..=N {
+            if self.holds[i].is_some_and(|(_, until)| time >= until) {
+                self.holds[i] = None;
+            }
             if let Some(peer) = &mut self.guests[i] {
-                for packet in std::iter::from_fn(|| peer.wire.receive().ok()).take(8) {
-                    if let Ok(OrderMsg(key, a, b)) = serde_json::from_slice(&packet) {
-                        if key != "ping"
-                            && (g.winner > 0 || !market.command(g, human, i, &key, a, b))
-                        {
-                            peer.rejected = true
+                for _ in 0..8 {
+                    match peer.wire.receive() {
+                        Ok(packet) => peer.command(&packet, i, g, human, market),
+                        Err(mpsc::TryRecvError::Empty) => break,
+                        Err(_) => {
+                            self.disconnect(i, human, time);
+                            break;
                         }
                     }
                 }
             }
         }
+        // Ordered channels: the first packet identifies new clients. Old clients
+        // may wait for a snapshot before sending anything (or send an order first).
+        let mut index = 0;
+        while index < self.pending.len() {
+            let (wire, start) = &self.pending[index];
+            let first = match wire.receive() {
+                Ok(packet) => Some(packet),
+                Err(mpsc::TryRecvError::Empty) if time - start < 2. => {
+                    index += 1;
+                    continue;
+                }
+                Err(mpsc::TryRecvError::Empty) => None,
+                Err(_) => {
+                    self.pending.remove(index);
+                    continue;
+                }
+            };
+            let (wire, _) = self.pending.remove(index);
+            let verifier = first
+                .as_deref()
+                .and_then(|p| serde_json::from_slice::<Token>(p).ok())
+                .map(|t| Verifier::from(Sha256::digest(t)));
+            // A reload can beat the old channel's close notification. Replace it
+            // atomically so queued orders cannot control two seats.
+            let returning = verifier.and_then(|v| {
+                (1..=N).find(|&i| {
+                    self.holds[i].is_some_and(|(key, _)| key == v)
+                        || self.guests[i]
+                            .as_ref()
+                            .is_some_and(|p| p.verifier == Some(v))
+                })
+            });
+            let seat = returning.or_else(|| {
+                (1..=N).find(|&i| {
+                    (i != 1 || verifier.is_some())
+                        && !human[i]
+                        && self.holds[i].is_none()
+                        && g.realms[i].area > 0
+                })
+            });
+            if let Some(i) = seat {
+                let mut peer = Guest {
+                    sent_replay: false,
+                    wire,
+                    verifier,
+                    fresh: true,
+                    rejected: false,
+                };
+                human[i] = true;
+                self.holds[i] = None;
+                if let (None, Some(packet)) = (verifier, first) {
+                    peer.command(&packet, i, g, human, market);
+                }
+                self.guests[i] = Some(peer);
+            }
+        }
+    }
+    fn disconnect(&mut self, i: usize, human: &mut [bool], time: f64) {
+        self.holds[i] = self.guests[i]
+            .take()
+            .and_then(|p| p.verifier)
+            .map(|v| (v, time + GRACE));
+        human[i] = false;
+    }
+    pub fn restore(&mut self, recovery: Recovery) {
+        let time = now();
+        self.holds = recovery
+            .0
+            .map(|seat| seat.map(|(v, left)| (v, time + left.clamp(0., GRACE))));
+    }
+    fn successor(&self) -> Option<(usize, Recovery)> {
+        let next = self
+            .guests
+            .iter()
+            .position(|p| p.as_ref().is_some_and(|p| p.verifier.is_some()))?;
+        let time = now();
+        let mut recovery = Recovery::default();
+        for i in 1..=N {
+            if i != next {
+                recovery.0[i] = self.guests[i]
+                    .as_ref()
+                    .and_then(|p| p.verifier)
+                    .map(|v| (v, GRACE))
+                    .or_else(|| self.holds[i].map(|(v, end)| (v, (end - time).max(0.))));
+            }
+        }
+        Some((next, recovery))
     }
     pub fn publish(
         &mut self,
@@ -221,7 +345,8 @@ impl Host {
         market: &Exchange,
     ) {
         let mut packed = None;
-        for i in 2..=N {
+        let successor = (self.status() == 1).then(|| self.successor()).flatten();
+        for i in 1..=N {
             if let Some(peer) = &mut self.guests[i] {
                 let full = peer.fresh || g.resync;
                 let runs = if full {
@@ -235,6 +360,7 @@ impl Host {
                 #[derive(Serialize)]
                 struct Snapshot<'a> {
                     replay: Option<&'a crate::replay::Replay>,
+                    recovery: Option<&'a Recovery>,
                     market: &'a Exchange,
                     difficulty: usize,
                     eras: bool,
@@ -257,6 +383,10 @@ impl Host {
                     } else {
                         None
                     },
+                    recovery: successor
+                        .as_ref()
+                        .filter(|(seat, _)| *seat == i)
+                        .map(|(_, r)| r),
                     market,
                     difficulty: g.difficulty,
                     eras: g.eras,
@@ -275,9 +405,24 @@ impl Host {
                 peer.fresh = false;
                 peer.rejected = false;
                 if !peer.wire.send(serde_json::to_vec(&state).unwrap()) {
-                    self.guests[i] = None;
-                    human[i] = false
+                    self.disconnect(i, human, now());
                 }
+            }
+        }
+    }
+}
+impl Guest {
+    fn command(
+        &mut self,
+        packet: &[u8],
+        i: usize,
+        g: &mut Game,
+        human: &[bool],
+        market: &mut Exchange,
+    ) {
+        if let Ok(OrderMsg(key, a, b)) = serde_json::from_slice(packet) {
+            if key != "ping" && (g.winner > 0 || !market.command(g, human, i, &key, a, b)) {
+                self.rejected = true;
             }
         }
     }
@@ -286,10 +431,23 @@ pub struct Client(Wire);
 impl Client {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn connect(addr: SocketAddr) -> io::Result<Self> {
-        Ok(Self(Wire::open(
+        Self::connect_with(addr, token(addr.to_string()))
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    fn connect_with(addr: SocketAddr, identity: Token) -> io::Result<Self> {
+        let wire = Wire::open(
             TcpStream::connect_timeout(&addr, Duration::from_secs(2))?,
             16_000_000,
-        )?))
+        )?;
+        Self::identify(wire, identity)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    fn identify(wire: Wire, identity: Token) -> io::Result<Self> {
+        // Not an OrderMsg, so v1 hosts safely ignore this extra packet.
+        if !wire.send(serde_json::to_vec(&identity).unwrap()) {
+            return Err(io::ErrorKind::NotConnected.into());
+        }
+        Ok(Self(wire))
     }
     pub fn order(&self, key: &str, a: usize, b: usize) {
         self.0
@@ -319,7 +477,7 @@ impl Client {
                     || (s.fresh && s.runs.is_none())
                     || s.difficulty > 2
                     || !s.market.valid_offers(s.steps)
-                    || !(2..=N).contains(&s.seat)
+                    || !(1..=N).contains(&s.seat)
                     || s.realms.len() != N + 1
                     || !valid_diplomacy(&s.realms, s.steps)
                     || s.humans.len() != N + 1
@@ -430,6 +588,74 @@ mod tests {
         }
         panic!("no cross-platform farm order");
     }
+    fn poll_until(h: &mut Host, g: &mut Game, who: &mut [bool], done: impl Fn(&Host) -> bool) {
+        let mut market = Exchange::default();
+        for _ in 0..200 {
+            h.poll(g, who, &mut market);
+            if done(h) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        panic!("seat transition timed out");
+    }
+    fn local(host: &Host) -> SocketAddr {
+        (
+            [127, 0, 0, 1],
+            host.listener.as_ref().unwrap().local_addr().unwrap().port(),
+        )
+            .into()
+    }
+    #[test]
+    fn disconnect_reserves_for_owner_then_expires() {
+        let mut h = Host::bind(0).unwrap();
+        let addr = local(&h);
+        let mut g = Game::new();
+        let mut who = vec![false; N + 1];
+        who[1] = true;
+        let c = Client::connect(addr).unwrap();
+        poll_until(&mut h, &mut g, &mut who, |h| h.guests[2].is_some());
+        drop(c);
+        poll_until(&mut h, &mut g, &mut who, |h| h.holds[2].is_some());
+        assert!(!who[2]);
+        let (_, until) = h.holds[2].unwrap();
+        assert!(until - now() > 29. && until - now() <= 30.);
+        let _stranger = Client::connect_with(addr, [1; 16]).unwrap();
+        poll_until(&mut h, &mut g, &mut who, |h| h.guests[3].is_some());
+        let back = Client::connect(addr).unwrap();
+        poll_until(&mut h, &mut g, &mut who, |h| h.guests[2].is_some());
+        assert!(who[2] && who[3] && h.holds[2].is_none());
+        assert!(h.guests[2].as_ref().unwrap().fresh);
+        drop(back);
+        poll_until(&mut h, &mut g, &mut who, |h| h.holds[2].is_some());
+        h.holds[2].as_mut().unwrap().1 = now();
+        let _new = Client::connect_with(addr, [2; 16]).unwrap();
+        poll_until(&mut h, &mut g, &mut who, |h| h.guests[2].is_some());
+        assert!(who[2] && h.holds[2].is_none());
+    }
+    #[test]
+    fn elected_host_preserves_other_guests_and_own_seat() {
+        let mut h = Host::bind(0).unwrap();
+        let mut g = Game::new();
+        let mut who = vec![false; N + 1];
+        who[1] = true;
+        let _a = Client::connect_with(local(&h), [1; 16]).unwrap();
+        poll_until(&mut h, &mut g, &mut who, |h| h.guests[2].is_some());
+        let _b = Client::connect_with(local(&h), [2; 16]).unwrap();
+        poll_until(&mut h, &mut g, &mut who, |h| h.guests[3].is_some());
+        let (next, backup) = h.successor().unwrap();
+        assert_eq!(next, 2);
+        let mut promoted = Host::bind(0).unwrap();
+        promoted.restore(backup);
+        who.fill(false);
+        who[next] = true;
+        let _returning = Client::connect_with(local(&promoted), [2; 16]).unwrap();
+        poll_until(&mut promoted, &mut g, &mut who, |h| h.guests[3].is_some());
+        assert!(!who[1] && who[2] && who[3]);
+        let _new = Client::connect_with(local(&promoted), [3; 16]).unwrap();
+        poll_until(&mut promoted, &mut g, &mut who, |h| h.guests[1].is_some());
+        assert!(promoted.guests[2].is_none());
+    }
     #[test]
     fn two_clients() {
         let mut g = Game::new();
@@ -443,8 +669,8 @@ mod tests {
         )
             .into();
         let c = Client::connect(addr).unwrap();
-        h.poll(&mut g, &mut who, &mut market);
-        let b = Client::connect(addr).unwrap();
+        poll_until(&mut h, &mut g, &mut who, |h| h.guests[2].is_some());
+        let b = Client::connect_with(addr, [42; 16]).unwrap();
         h.poll(&mut g, &mut who, &mut market);
         c.order("build", 0, 0);
         b.order("attack", CAPITALS[2] + 40, 40);
