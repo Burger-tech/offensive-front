@@ -8,7 +8,7 @@ try {
   page.on('console', msg => { if (msg.type() === 'error' || msg.type() === 'warning') console.log(msg.text().slice(0,500)); });
   await page.route('https://game.test/**', route => {
     const name = new URL(route.request().url()).pathname.split('/').pop() || 'index.html';
-    return ['index.html','game.wasm','engine.js','game.js'].includes(name) ? route.fulfill({path:`pages-dist/${name}`}) : route.abort();
+    return ['index.html','game.wasm','engine.js','game.js','rooms.js','peerjs.min.js'].includes(name) ? route.fulfill({path:`pages-dist/${name}`}) : route.abort();
   });
   await page.addInitScript(() => {
     const start = AudioBufferSourceNode.prototype.start;

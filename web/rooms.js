@@ -1,0 +1,148 @@
+// PeerJS handles discovery and ICE; only reliable ordered WebRTC channels carry game data.
+(() => {
+  const protocol = 'front-3d-v1-';
+  const chunk = 16384;
+  let current;
+  function stop(room) {
+    if (!room || room.closed) return;
+    room.closed = true;
+    room.links.clear();
+    room.peer.destroy();
+  }
+  function attach(room, conn, id) {
+    if (room.closed || conn.serialization !== 'raw' || !conn.reliable || room.links.size >= 13) {
+      conn.close();
+      return;
+    }
+    const link = {conn, queue: [], bytes: 0, accepted: false};
+    room.links.set(id, link);
+    const drop = () => {
+      if (!room.links.delete(id)) return;
+      conn.close();
+      if (id === 1) stop(room);
+    };
+    conn.on('close', drop);
+    conn.on('error', drop);
+    setTimeout(() => { if (!conn.open) drop(); }, 25000);
+    // Each packet starts with a four-byte length. Never allocate more than
+    // one incomplete packet per peer, or accept game snapshots from guests.
+    const max = id === 1 ? 16000000 : 4096;
+    let packet, offset = 0;
+    conn.on('data', data => {
+      if (!(data instanceof ArrayBuffer)) return drop();
+      if (!packet) {
+        if (data.byteLength !== 4) return drop();
+        const size = new DataView(data).getUint32(0);
+        if (!size || size > max || link.bytes + size > max * 2 || link.queue.length >= 64) return drop();
+        packet = new Uint8Array(size);
+        offset = 0;
+      } else {
+        if (data.byteLength !== Math.min(chunk, packet.length - offset)) return drop();
+        packet.set(new Uint8Array(data), offset);
+        offset += data.byteLength;
+        if (offset === packet.length) {
+          link.queue.push(packet);
+          link.bytes += offset;
+          packet = null;
+        }
+      }
+    });
+  }
+  function start(code) {
+    stop(current);
+    const host = !code;
+    if (host) {
+      const [a,b] = crypto.getRandomValues(new Uint32Array(2));
+      code = 100000000000 + (a % 900000) * 1000000 + b % 1000000;
+    }
+    const target = protocol + code;
+    const peer = new Peer(host ? target : 'guest-' + crypto.randomUUID(), {secure:true});
+    const room = current = {peer, code, links:new Map(), next:2, closed:false};
+    peer.on('open', () => {
+      if (!host && !room.closed && !room.links.has(1)) {
+        attach(room, peer.connect(target, {serialization:'raw', reliable:true}), 1);
+      }
+    });
+    peer.on('connection', conn => {
+      if (!host) return conn.close();
+      attach(room, conn, room.next++);
+    });
+    peer.on('error', () => {
+      if (!peer.open && !room.links.size || !host && !room.links.get(1)?.conn.open) stop(room);
+    });
+    peer.on('disconnected', () => {
+      if (!room.closed && host && !peer.destroyed) setTimeout(() => {
+        if (!room.closed && peer.disconnected && !peer.destroyed) peer.reconnect();
+      }, 2500);
+    });
+    setTimeout(() => { if (!peer.open && !room.links.size) stop(room); }, 25000);
+    return code;
+  }
+  Object.assign(importObject.env, {
+    room_invite() {
+      // Prefill only: opening an invitation must not initiate a peer connection.
+      const match = /^#join=([1-9]\d{11})$/.exec(location.hash);
+      if (!match) return 0;
+      history.replaceState(null, '', location.pathname + location.search);
+      return Number(match[1]);
+    },
+    room_copy() {
+      const url = `${location.origin}${location.pathname}#join=${current.code}`;
+      const fallback = () => window.prompt('Copy this private invitation:', url);
+      if (!navigator.clipboard) return fallback();
+      navigator.clipboard.writeText(url).then(() => {
+        const toast = document.createElement('p');
+        toast.textContent = 'Invitation copied';
+        toast.style.cssText = 'position:fixed;top:12%;left:50%;transform:translateX(-50%);background:#112636;padding:12px 24px;color:#eed398;pointer-events:none';
+        document.body.append(toast);
+        setTimeout(() => toast.remove(), 1800);
+      }, fallback);
+    },
+    room_start(code) {
+      try { return start(code); } catch { stop(current); return 0; }
+    },
+    room_status() { return current.closed ? -1 : Number(current.peer.open); },
+    room_accept() {
+      for (const [id, link] of current.links) {
+        if (!link.accepted && link.conn.open) {
+          link.accepted = true;
+          return id;
+        }
+      }
+      return 0;
+    },
+    room_close(id) {
+      if (id <= 1) stop(current);
+      else current.links.get(id)?.conn.close();
+    },
+    room_size(id) {
+      if (current.closed) return -1;
+      const link = current.links.get(id);
+      if (!link && id !== 1) return -1;
+      return link?.queue[0]?.length ?? 0;
+    },
+    room_read(id, ptr, size) {
+      const link = current.links.get(id);
+      new Uint8Array(wasm_memory.buffer, ptr, size).set(link.queue.shift());
+      link.bytes -= size;
+    },
+    room_send(id, ptr, size) {
+      const conn = current.links.get(id)?.conn;
+      if (!conn?.open) return false;
+      // Dropping one delta would corrupt ownership. Disconnect slow consumers instead.
+      if (conn.dataChannel.bufferedAmount + conn.bufferSize * chunk > 16000000 || size > 16000000) {
+        conn.close();
+        return false;
+      }
+      const header = new DataView(new ArrayBuffer(4));
+      header.setUint32(0, size);
+      try {
+        conn.send(header.buffer);
+        for (let i = 0; i < size; i += chunk) {
+          conn.send(wasm_memory.buffer.slice(ptr+i, ptr+Math.min(i+chunk,size)));
+        }
+        return true;
+      } catch { conn.close(); return false; }
+    }
+  });
+})();

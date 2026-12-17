@@ -12,7 +12,8 @@ mod web {
     extern "C" {
         fn front_random(ptr: *mut u8, len: usize);
         pub fn front_frame(steps: u32, eras: bool, welcome: bool);
-        pub fn front_download();
+        pub fn room_invite() -> f64;
+        pub fn room_copy();
     }
     fn random(buf: &mut [u8]) -> Result<(), getrandom::Error> {
         unsafe { front_random(buf.as_mut_ptr(), buf.len()) };
@@ -397,22 +398,36 @@ impl App {
                 self.welcome = false;
                 self.paused = true
             }
-            Err(_) => self.say("TCP port 5175 is already in use"),
+            Err(_) => self.say(if cfg!(target_arch = "wasm32") {
+                "Cannot open room in this browser"
+            } else {
+                "TCP port 5175 is already in use"
+            }),
         }
     }
     fn join(&mut self) {
-        let Ok(ip) = self.addr.parse::<std::net::Ipv4Addr>() else {
-            return self.say("Enter an IPv4 address such as 192.168.1.50");
+        #[cfg(not(target_arch = "wasm32"))]
+        let connection = {
+            let Ok(ip) = self.addr.parse::<std::net::Ipv4Addr>() else {
+                return self.say("Enter an IPv4 address such as 192.168.1.50");
+            };
+            Client::connect((ip, PORT).into())
         };
-        match Client::connect((ip, PORT).into()) {
+        #[cfg(target_arch = "wasm32")]
+        let connection = Client::join_room(&self.addr);
+        match connection {
             Ok(c) => {
                 self.client = Some(c);
                 self.welcome = false;
                 self.paused = true;
-                self.panel = 0;
+                self.panel = if cfg!(target_arch = "wasm32") { 4 } else { 0 };
                 self.say("Connecting to host...")
             }
-            Err(_) => self.say("Cannot reach host on port 5174"),
+            Err(_) => self.say(if cfg!(target_arch = "wasm32") {
+                "Enter the 12-digit room code"
+            } else {
+                "Cannot reach host on port 5175"
+            }),
         }
     }
     fn toggle(&mut self) {
@@ -706,6 +721,13 @@ impl App {
         self.tilt = 0.96
     }
     fn network(&mut self) {
+        #[cfg(target_arch = "wasm32")]
+        if self.host.as_ref().is_some_and(|h| h.status() < 0) {
+            self.host = None;
+            self.human[2..].fill(false);
+            self.enter(4);
+            self.say("Room service unavailable. Try hosting again.");
+        }
         if let Some(h) = &mut self.host {
             h.poll(&mut self.game, &mut self.human, &mut self.market)
         }
@@ -713,12 +735,15 @@ impl App {
             match c.receive() {
                 Ok(Some(s)) => {
                     if s.fresh {
-                        self.game = Game::desktop();
+                        if !cfg!(target_arch = "wasm32") {
+                            self.game = Game::desktop();
+                        }
+                        self.panel = 0;
                         self.id = s.seat;
                         self.areas.clear();
                         self.sighted.clear();
                         self.home();
-                        self.say("Joined LAN match")
+                        self.say("Joined multiplayer match")
                     }
                     let old = self.game.realms[self.id].build;
                     let forts = self.game.realms[self.id].forts.len();
@@ -759,7 +784,9 @@ impl App {
                 Ok(None) => break,
                 Err(_) => {
                     *self = Self::new();
-                    self.say("Host disconnected or lobby full");
+                    #[cfg(target_arch = "wasm32")]
+                    self.enter(4);
+                    self.say("Room unavailable, disconnected or full");
                     break;
                 }
             }
@@ -787,7 +814,9 @@ impl App {
                 self.addr.pop();
             }
             while let Some(c) = get_char_pressed() {
-                if self.addr.len() < 15 && (c.is_ascii_digit() || c == '.') {
+                if self.addr.len() < (if cfg!(target_arch = "wasm32") { 12 } else { 15 })
+                    && (c.is_ascii_digit() || (!cfg!(target_arch = "wasm32") && c == '.'))
+                {
                     self.addr.push(c)
                 }
             }
@@ -1000,6 +1029,14 @@ async fn main() {
     audio::start();
     let mut world = World::new();
     let mut a = App::new();
+    #[cfg(target_arch = "wasm32")]
+    {
+        let code = unsafe { web::room_invite() };
+        if code > 0. {
+            a.addr = code.to_string();
+            a.enter(4);
+        }
+    }
     a.game.eras = std::env::var("FRONT_ERAS").is_ok();
     let font = load_ttf_font_from_bytes(include_bytes!("title.ttf")).unwrap();
     let body = load_ttf_font_from_bytes(include_bytes!("hud.ttf")).unwrap();

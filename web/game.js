@@ -48,7 +48,6 @@
         return Number(localStorage.getItem('front.audio') ?? 3);
       } catch { return 3; }
     },
-    front_download() { window.open(document.querySelector('section a').href, '_blank', 'noopener'); },
     front_frame(steps, eras, welcome) {
       if (!ready) { ready = true; loading.hidden = true; canvas.focus(); }
       canvas.dataset.eras = eras;

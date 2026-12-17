@@ -2,10 +2,12 @@
 use crate::{game::*, trade::Exchange};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::{io, sync::mpsc};
+#[cfg(not(target_arch = "wasm32"))]
 use std::{
-    io::{self, Read, Write},
+    io::{Read, Write},
     net::{Shutdown, SocketAddr, TcpListener, TcpStream, UdpSocket},
-    sync::mpsc::{self, Receiver, SyncSender},
+    sync::mpsc::{Receiver, SyncSender},
     thread,
     time::Duration,
 };
@@ -29,16 +31,19 @@ pub struct State {
     pub fresh: bool,
     pub rejected: bool,
 }
+#[cfg(not(target_arch = "wasm32"))]
 struct Wire {
     tx: SyncSender<Vec<u8>>,
     rx: Receiver<Vec<u8>>,
     control: TcpStream,
 }
+#[cfg(not(target_arch = "wasm32"))]
 impl Drop for Wire {
     fn drop(&mut self) {
         let _ = self.control.shutdown(Shutdown::Both);
     }
 }
+#[cfg(not(target_arch = "wasm32"))]
 impl Wire {
     fn open(socket: TcpStream, max: usize) -> io::Result<Self> {
         // Winsock inherits the listener's nonblocking mode on accept.
@@ -82,17 +87,33 @@ impl Wire {
         })
     }
 }
+#[cfg(not(target_arch = "wasm32"))]
+impl Wire {
+    fn receive(&self) -> Result<Vec<u8>, mpsc::TryRecvError> {
+        self.rx.try_recv()
+    }
+    fn send(&self, data: Vec<u8>) -> bool {
+        self.tx.try_send(data).is_ok()
+    }
+}
+#[cfg(target_arch = "wasm32")]
+#[path = "rtc.rs"]
+mod rtc;
+#[cfg(target_arch = "wasm32")]
+use rtc::Wire;
 struct Guest {
     wire: Wire,
     fresh: bool,
     rejected: bool,
 }
 pub struct Host {
+    #[cfg(not(target_arch = "wasm32"))]
     listener: TcpListener,
     guests: Vec<Option<Guest>>,
     pub address: String,
 }
 impl Host {
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn bind(port: u16) -> io::Result<Self> {
         let listener = TcpListener::bind(("0.0.0.0", port))?;
         listener.set_nonblocking(true)?;
@@ -110,21 +131,27 @@ impl Host {
         })
     }
     pub fn poll(&mut self, g: &mut Game, human: &mut [bool], market: &mut Exchange) {
-        if let Ok((socket, _)) = self.listener.accept() {
+        #[cfg(not(target_arch = "wasm32"))]
+        let incoming = self
+            .listener
+            .accept()
+            .ok()
+            .and_then(|(s, _)| Wire::open(s, 4096).ok());
+        #[cfg(target_arch = "wasm32")]
+        let incoming = Wire::accept();
+        if let Some(wire) = incoming {
             if let Some(i) = (2..=N).find(|&i| self.guests[i].is_none() && g.realms[i].area > 0) {
-                if let Ok(wire) = Wire::open(socket, 4096) {
-                    self.guests[i] = Some(Guest {
-                        wire,
-                        fresh: true,
-                        rejected: false,
-                    });
-                    human[i] = true
-                }
+                self.guests[i] = Some(Guest {
+                    wire,
+                    fresh: true,
+                    rejected: false,
+                });
+                human[i] = true;
             }
         }
         for i in 2..=N {
             if let Some(peer) = &mut self.guests[i] {
-                for packet in peer.wire.rx.try_iter().take(32) {
+                for packet in std::iter::from_fn(|| peer.wire.receive().ok()).take(8) {
                     if let Ok(OrderMsg(key, a, b)) = serde_json::from_slice(&packet) {
                         if key != "ping"
                             && (g.winner > 0 || !market.command(g, human, i, &key, a, b))
@@ -157,12 +184,7 @@ impl Host {
                 let state = json!({"market":market,"difficulty":g.difficulty,"eras":g.eras,"seat":i,"realms":g.realms,"steps":g.steps,"winner":g.winner,"paused":paused,"speed":speed,"humans":human,"tiles":tiles,"runs":runs,"fresh":peer.fresh,"rejected":peer.rejected});
                 peer.fresh = false;
                 peer.rejected = false;
-                if peer
-                    .wire
-                    .tx
-                    .try_send(serde_json::to_vec(&state).unwrap())
-                    .is_err()
-                {
+                if !peer.wire.send(serde_json::to_vec(&state).unwrap()) {
                     self.guests[i] = None;
                     human[i] = false
                 }
@@ -172,6 +194,7 @@ impl Host {
 }
 pub struct Client(Wire);
 impl Client {
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn connect(addr: SocketAddr) -> io::Result<Self> {
         Ok(Self(Wire::open(
             TcpStream::connect_timeout(&addr, Duration::from_secs(2))?,
@@ -179,13 +202,11 @@ impl Client {
         )?))
     }
     pub fn order(&self, key: &str, a: usize, b: usize) {
-        let _ = self
-            .0
-            .tx
-            .try_send(serde_json::to_vec(&OrderMsg(key.into(), a, b)).unwrap());
+        self.0
+            .send(serde_json::to_vec(&OrderMsg(key.into(), a, b)).unwrap());
     }
     pub fn receive(&self) -> Result<Option<State>, ()> {
-        match self.0.rx.try_recv() {
+        match self.0.receive() {
             Ok(bytes) => {
                 let s: State = serde_json::from_slice(&bytes).map_err(|_| ())?;
                 if let Some(runs) = &s.runs {
@@ -204,7 +225,9 @@ impl Client {
                         end = start + n;
                     }
                 }
-                if s.difficulty > 2
+                if !matches!(s.speed, 1 | 3 | 6)
+                    || (s.fresh && s.runs.is_none())
+                    || s.difficulty > 2
                     || s.market
                         .pending
                         .iter()

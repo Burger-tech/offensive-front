@@ -11,6 +11,8 @@ const engine = dirname(meta.packages.find(p => p.name === 'miniquad').manifest_p
 await mkdir('pages-dist', {recursive: true});
 await copyFile(join(meta.target_directory, target, 'release/offensive-front-3d.wasm'), 'pages-dist/game.wasm');
 await copyFile(join(engine, 'js/gl.js'), 'pages-dist/engine.js');
-for (const file of ['index.html', 'game.js']) await copyFile('web/' + file, 'pages-dist/' + file);
-const notices = await Promise.all(['desktop/FONT-LICENSE', join(engine, 'LICENSE-MIT')].map(path => readFile(path, 'utf8')));
+await copyFile('node_modules/peerjs/dist/peerjs.min.js', 'pages-dist/peerjs.min.js');
+for (const file of ['index.html', 'game.js', 'rooms.js']) await copyFile('web/' + file, 'pages-dist/' + file);
+const peerLicenses = ['peerjs', 'peerjs-js-binarypack', 'eventemitter3', '@msgpack/msgpack', 'sdp', 'webrtc-adapter'].map(name => `node_modules/${name}/LICENSE${name === 'webrtc-adapter' ? '.md' : ''}`);
+const notices = await Promise.all(['desktop/FONT-LICENSE', join(engine, 'LICENSE-MIT'), ...peerLicenses].map(path => readFile(path, 'utf8')));
 await writeFile('pages-dist/THIRD-PARTY-NOTICES.txt', notices.join('\n\n'));

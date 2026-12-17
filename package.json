@@ -21,6 +21,7 @@
   "dependencies": {
     "@fontsource/cinzel": "^5.3.1",
     "@fontsource/inter": "^5.3.2",
-    "lucide": "^1.93.0"
+    "lucide": "^1.93.0",
+    "peerjs": "1.5.5"
   }
 }

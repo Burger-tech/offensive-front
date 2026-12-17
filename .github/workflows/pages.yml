@@ -22,10 +22,11 @@ jobs:
         with:
           node-version: 24
       - run: rustup target add wasm32-unknown-unknown
-      - run: npm run build:pages
       - run: npm ci
+      - run: npm run build:pages
       - run: npx playwright install --with-deps chromium
       - run: node check-pages.mjs
+      - run: node check-rooms.mjs
       - uses: actions/upload-pages-artifact@v5
         with:
           path: pages-dist

@@ -2,17 +2,25 @@
 
 A territorial strategy game about growing a population, managing an economy and competing for control of the Shattered Isles.
 
-- [Play the browser edition](https://game.bergsmaservers.win/) — the same 3D Rust campaign compiled to WebAssembly, with single-player opponents. Use a WebGL-capable browser, mouse and keyboard. Click or press a key to enable audio. Reloading ends the campaign.
+- [Play the browser edition](https://game.bergsmaservers.win/) — the same 3D Rust campaign compiled to WebAssembly, with solo campaigns and private online rooms. Use a WebGL-capable browser, mouse and keyboard. Click or press a key to enable audio. Reloading ends the campaign.
 - [Download for Windows](https://github.com/Burger-tech/offensive-front/releases/latest) — extract the ZIP and run `OffensiveFront.exe`.
 - [Desktop guide](desktop/README.md) — 3D campaigns, experimental eras, player-drawn roads and LAN play. Build from source on Linux or Windows with `cargo run --release --locked --manifest-path desktop/Cargo.toml`.
 
+## Online play in the 3D browser game
+
+1. Host: choose your campaign settings, select **Online multiplayer → Host current match**, and share the 12-digit code privately or use **Copy invite**. Invitation links fill in the code but do not connect until you confirm. You can also host an existing solo campaign.
+2. Friends: open the same site, select **Online multiplayer**, type the code and press **Join match**. The host assigns an available nation. Up to 14 people (including the host) can play; AI fills vacant seats.
+3. Host: check the roster, select **Back to map**, then press **Space** to start. Only the host controls the clock. Keep the host tab active: background tabs can be throttled. Closing or reloading the host ends the room. Rejoining does not reserve your old nation.
+
+Rooms use PeerJS Cloud for signaling and WebRTC data channels for game traffic. Connection setup may use third-party STUN/TURN services. Only play with trusted friends: peers can learn network addresses, the host controls the simulation, and anyone with the code can join. Restrictive networks or service outages can prevent connection. Browser rooms are separate from native TCP LAN matches. Solo play does not open a room.
+
 ## Publishing
 
-Push to `main` to build and deploy the static game with GitHub Actions. Install Rust stable and Node.js, then run `rustup target add wasm32-unknown-unknown` and `npm run build:pages` to produce `pages-dist/` with relative URLs for the GitHub project path or `game.bergsmaservers.win`. The Pages build never connects to the LAN server. For the custom domain, point the `game` CNAME at `burger-tech.github.io`, then set the domain in Settings → Pages and enable HTTPS after certificate issuance.
+Push to `main` to build and deploy the static game with GitHub Actions. Install Rust stable and Node.js, run `npm ci`, then run `rustup target add wasm32-unknown-unknown` and `npm run build:pages` to produce `pages-dist/` with relative URLs for the GitHub project path or `game.bergsmaservers.win`. The Pages build never connects to the LAN server. For the custom domain, point the `game` CNAME at `burger-tech.github.io`, then set the domain in Settings → Pages and enable HTTPS after certificate issuance.
 
 For a Windows release, update the desktop package version and lockfile, commit, and push a matching tag such as `v1.7.0`. Actions runs desktop tests, builds on Windows x64, and publishes the ZIP and SHA-256 checksum to GitHub Releases. Generated archives are not part of the Git history.
 
-For the browser smoke test, run `npm ci`, `npx playwright install chromium`, then `node check-pages.mjs` after building Pages.
+For the browser smoke test, run `npm ci`, `npx playwright install chromium`, then `node check-pages.mjs` after building Pages. `node check-rooms.mjs` exercises two players using local signaling and real WebRTC.
 
 ## Legacy 2D browser edition with a local server
 
