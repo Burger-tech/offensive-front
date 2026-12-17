@@ -208,7 +208,7 @@ impl<'a> Ui<'a> {
             .flat_map(|(id, r)| r.waves.iter().map(move |o| (id, o)))
         {
             let mine = id == a.id;
-            if !mine && o.enemy != a.id {
+            if a.playback.is_none() && !mine && o.enemy != a.id {
                 continue;
             }
             let Some(from) = a.labels[id].map(|l| l.at) else {
@@ -287,7 +287,7 @@ impl<'a> Ui<'a> {
         };
         let close = a.view.1 < 1300.;
         for (id, r) in a.game.realms.iter().enumerate().skip(1) {
-            if id != a.id && !close {
+            if a.playback.is_none() && id != a.id && !close {
                 continue;
             }
             for &f in &r.forts {
@@ -434,7 +434,7 @@ impl<'a> Ui<'a> {
                         || a.game.tiles[f.target] as usize == a.id);
                 let (x, z, _, _) = f.locate(a.lerp.min(1.) * SAIL);
                 let here = vec3(x, 0., z);
-                if mine || hostile {
+                if a.playback.is_some() || mine || hostile {
                     let c = if mine { GOLD } else { rgb(0xff5a4a) };
                     let mut course = vec![here];
                     let mut walked = 0.;
@@ -576,6 +576,42 @@ impl<'a> Ui<'a> {
             if a.human[id] && !you {
                 draw_circle(p.x - tw / 2. - 9., p.y - size * 0.35, 3.5, team(id))
             }
+        }
+        if let Some(player) = &a.playback {
+            self.used = true;
+            self.click = is_mouse_button_released(MouseButton::Left);
+            let x = w / 2. - 305.;
+            box_at(x, 16., 610., 64.);
+            let status = if player.status.is_empty() {
+                "Replay"
+            } else {
+                player.status
+            };
+            self.text(
+                &format!("{}  •  Day {}", status, 1 + a.game.steps / 20),
+                x + 16.,
+                54.,
+                17.,
+                GOLD,
+            );
+            if self.button(
+                if a.paused { "Play" } else { "Pause" },
+                x + 298.,
+                30.,
+                84.,
+                false,
+            ) {
+                a.toggle()
+            }
+            if self.button(&format!("{}x", a.speed), x + 390., 30., 62., true) {
+                a.faster()
+            }
+            if self.button("Exit replay", x + 460., 30., 134., false) {
+                let full = a.full;
+                *a = App::new();
+                a.full = full;
+            }
+            return;
         }
         // Chronicle of recent events, newest on top.
         let now = get_time();
@@ -1511,6 +1547,40 @@ impl Ui<'_> {
         box_at(x, y, 469., 522.);
         draw_rectangle(x, y, 469., 3., GOLD);
         let left = x + 34.;
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some((files, page)) = &mut a.library {
+            engraved(font, "Watch replay", left, y + 56., 28., GOLD);
+            if files.is_empty() {
+                self.text("No saved replays yet", left, y + 122., 18., FAINT);
+            }
+            for (i, file) in files.iter().skip(*page).take(7).enumerate() {
+                let name = file.file_name().unwrap().to_string_lossy();
+                if self.button(
+                    &name.chars().take(36).collect::<String>(),
+                    left,
+                    y + 82. + 46. * i as f32,
+                    401.,
+                    false,
+                ) {
+                    let data = crate::replay::read(file);
+                    a.library = None;
+                    a.watch(&data);
+                    return;
+                }
+            }
+            if *page > 0 && self.button("Previous", left, y + 430., 124., false) {
+                *page -= 7;
+            }
+            if *page + 7 < files.len() && self.button("Next", left + 136., y + 430., 124., false) {
+                *page += 7;
+            }
+            if self.button("Back", left + 272., y + 430., 129., false)
+                || is_key_pressed(KeyCode::Escape)
+            {
+                a.library = None;
+            }
+            return;
+        }
         self.seal(9, left + 10., y + 44., 44.);
         self.text("THE SHATTERED ISLES", left + 36., y + 50., 16., FAINT);
         engraved(font, "Offensive Front", left, y + 109., 36., GOLD);
@@ -1577,22 +1647,26 @@ impl Ui<'_> {
         ) {
             a.enter(4)
         }
-        if self.button(
-            "Field guide",
-            left,
-            y + 428.,
-            if cfg!(target_arch = "wasm32") {
-                401.
-            } else {
-                195.
-            },
-            false,
-        ) {
+        if self.button("Field guide", left, y + 428., 134., false) {
             a.enter(5)
         }
-        if !cfg!(target_arch = "wasm32") && self.button("Quit", left + 206., y + 428., 195., false)
+        if self.button("Watch replay", left + 140., y + 428., 155., false) {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                a.library = Some((crate::replay::files(), 0));
+            }
+            #[cfg(target_arch = "wasm32")]
+            unsafe {
+                crate::replay::replay_open();
+            }
+        }
+        if !cfg!(target_arch = "wasm32") && self.button("Quit", left + 301., y + 428., 100., false)
         {
-            a.quit = true
+            a.quit = true;
+        }
+        if get_time() < a.until {
+            self.text(&a.notice, left, y + 498., 16., GOLD);
+            return;
         }
         self.text(
             concat!(
@@ -2342,8 +2416,16 @@ impl Ui<'_> {
             *a = App::new();
             a.full = full
         }
+        if a.market.recording.is_some()
+            && self.button("Save replay", x + 32., y + 420., 217., false)
+        {
+            a.save_replay();
+        }
+        if get_time() < a.until {
+            self.text(&a.notice, x + 32., y + 478., 15., GOLD);
+        }
         if !cfg!(target_arch = "wasm32")
-            && self.button("Quit to desktop", x + 32., y + 420., 442., false)
+            && self.button("Quit to desktop", x + 257., y + 420., 217., false)
         {
             a.quit = true
         }

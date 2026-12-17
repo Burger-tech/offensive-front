@@ -138,6 +138,14 @@ Only play with trusted friends. PeerJS Cloud handles signaling and WebRTC establ
 
 Up to 14 people play in one match. AI controls open realms. Disconnecting returns a guest's realm to the AI. A new join takes an available realm. Closing the host ends the match. There is no save or host migration. In LAN mode anyone able to connect to the host port can join. Do not forward it to the internet.
 
+## Replays
+
+Completed solo and multiplayer matches are recorded as `.ofr` files. Desktop saves automatically beside `settings.txt` in `%APPDATA%\OffensiveFront` on Windows or `$XDG_CONFIG_HOME/offensive-front` (normally `~/.config/offensive-front`) on Linux. **Save replay** in the report saves the same recording, or downloads it in the browser. The host shares the recording with connected guests at match end.
+
+Select **Watch replay** on the welcome screen. Pick a saved match (newest first), or choose a file in the browser. To import a shared replay on desktop, copy it into the settings folder. Replays require a matching game and replay format version. They contain the seed, game settings, changes of player seats and timed orders, not video or camera movements. The recording limit is 8 MB; if the order log fills up, the match continues without a savable replay.
+
+Use **Space** to pause or resume and **Tab** to cycle 1×, 3×, 6× and 16×. Drag or use WASD, scroll, Q/E and T/G to follow any realm. Orders are disabled. Playback stops at the end or if a periodic realm checksum disagrees. Choose **Exit replay** to return to the welcome screen.
+
 ## Source build
 
 Run cargo build --release from desktop. The renderer uses Macroquad and the simulation is shared with the Rust project in the parent directory. No web build, Node runtime or external assets are required. Run cargo test --release for simulation and network tests.

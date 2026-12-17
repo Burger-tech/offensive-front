@@ -38,7 +38,37 @@
       next += buffer.duration;
     }
   }
+  let replay;
   Object.assign(importObject.env, {
+    replay_open() {
+      const picker = document.createElement('input');
+      picker.type = 'file';
+      picker.accept = '.ofr';
+      picker.onchange = async () => {
+        const file = picker.files[0];
+        if (!file) return;
+        try {
+          if (!file.size || file.size > 8_000_000) throw new Error();
+          replay = new Uint8Array(await file.arrayBuffer());
+        } catch { replay = new Uint8Array([0]); }
+        canvas.focus();
+      };
+      picker.click();
+    },
+    replay_read(ptr) {
+      if (!ptr) return replay?.length ?? 0;
+      new Uint8Array(wasm_memory.buffer, ptr, replay.length).set(replay);
+      replay = undefined;
+      return 0;
+    },
+    replay_save(ptr, length) {
+      const a = document.createElement('a');
+      const blob = new Blob([new Uint8Array(wasm_memory.buffer, ptr, length)]);
+      a.href = URL.createObjectURL(blob);
+      a.download = `match-${Date.now()}.ofr`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+    },
     front_random(ptr, len) {
       crypto.getRandomValues(new Uint8Array(wasm_memory.buffer, ptr, len));
     },

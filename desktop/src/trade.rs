@@ -22,6 +22,8 @@ impl Offer {
 }
 #[derive(Serialize, Deserialize, Default)]
 pub struct Exchange {
+    #[serde(skip)]
+    pub recording: Option<crate::replay::Replay>,
     /// One public rally point per seat. Expiration follows the shared campaign clock.
     #[serde(default)]
     pub beacons: [Option<(usize, u64)>; N + 1],
@@ -50,6 +52,19 @@ pub fn quote(partner: &Realm, importing: bool) -> i64 {
     }
 }
 impl Exchange {
+    // Keep prices and offer expiry tied to simulation time, not render frames.
+    pub fn tick(&mut self, g: &mut Game, human: &[bool]) {
+        if let Some(r) = &mut self.recording {
+            r.sync(g, human);
+        }
+        self.daily(g);
+        g.desktop_tick(human);
+        self.daily(g);
+        self.prune(g, human);
+        if let Some(r) = &mut self.recording {
+            r.finish_tick(g);
+        }
+    }
     pub fn market(&self) -> i64 {
         if self.price == 0 {
             200
@@ -160,6 +175,12 @@ impl Exchange {
         if g.winner != 0 || g.realms[id].area == 0 {
             return false;
         }
+        // A rejected trade can still consume an offer or advance its serial.
+        if let Some(r) = &mut self.recording {
+            r.sync(g, human);
+            r.order(g.steps, id, key, a, b);
+        }
+        self.daily(g);
         self.prune(g, human);
         if let Some(points) = key.strip_prefix("road:") {
             return serde_json::from_str::<Vec<usize>>(points).is_ok_and(|p| g.build_road(id, p));
