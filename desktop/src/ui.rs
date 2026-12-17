@@ -1,4 +1,4 @@
-use crate::{game::*, world::*, App, Place};
+use crate::{game::*, world::*, App, Place, CHAT, RESIGN};
 use macroquad::prelude::*;
 #[path = "regalia.rs"]
 mod regalia;
@@ -184,6 +184,7 @@ impl<'a> Ui<'a> {
             self.welcome(a, font);
             return;
         }
+        let watching = a.watching();
         let pause_menu = a.panel >= 3 && a.panel != 8;
         if pause_menu {
             self.click = false
@@ -208,7 +209,7 @@ impl<'a> Ui<'a> {
             .flat_map(|(id, r)| r.waves.iter().map(move |o| (id, o)))
         {
             let mine = id == a.id;
-            if a.playback.is_none() && !mine && o.enemy != a.id {
+            if !watching && !mine && o.enemy != a.id {
                 continue;
             }
             let Some(from) = a.labels[id].map(|l| l.at) else {
@@ -219,7 +220,13 @@ impl<'a> Ui<'a> {
             if span < 12. {
                 continue;
             }
-            let c = if mine { GOLD } else { rgb(0xff5a4a) };
+            let c = if watching {
+                team(id)
+            } else if mine {
+                GOLD
+            } else {
+                rgb(0xff5a4a)
+            };
             let lift = (span * 0.22).clamp(6., 140.);
             let arc = |k: f32| from.lerp(to, k) + Vec3::Y * (4. + lift * 4. * k * (1. - k));
             let pts: Vec<_> = (0..=24)
@@ -287,7 +294,7 @@ impl<'a> Ui<'a> {
         };
         let close = a.view.1 < 1300.;
         for (id, r) in a.game.realms.iter().enumerate().skip(1) {
-            if a.playback.is_none() && id != a.id && !close {
+            if !watching && id != a.id && !close {
                 continue;
             }
             for &f in &r.forts {
@@ -379,10 +386,10 @@ impl<'a> Ui<'a> {
             }
         }
         // Trade routes: yours while trading or planning, partners' routes into your ports too.
-        if a.panel == 8 || a.placing == Some(Place::Route) {
+        if watching || a.panel == 8 || a.placing == Some(Place::Route) {
             for (id, r) in a.game.realms.iter().enumerate().skip(1) {
                 for rt in &r.routes {
-                    if id != a.id && rt.partner != a.id {
+                    if !watching && id != a.id && rt.partner != a.id {
                         continue;
                     }
                     let mut c = if id == a.id { GOLD } else { team(id) };
@@ -434,8 +441,14 @@ impl<'a> Ui<'a> {
                         || a.game.tiles[f.target] as usize == a.id);
                 let (x, z, _, _) = f.locate(a.lerp.min(1.) * SAIL);
                 let here = vec3(x, 0., z);
-                if a.playback.is_some() || mine || hostile {
-                    let c = if mine { GOLD } else { rgb(0xff5a4a) };
+                if watching || mine || hostile {
+                    let c = if watching {
+                        team(id)
+                    } else if mine {
+                        GOLD
+                    } else {
+                        rgb(0xff5a4a)
+                    };
                     let mut course = vec![here];
                     let mut walked = 0.;
                     for pair in f.route.windows(2) {
@@ -511,7 +524,7 @@ impl<'a> Ui<'a> {
             let right = mat.inverse().transform_vector3(Vec3::X).normalize_or_zero();
             let span =
                 project(l.at + Vec3::Y * 3. + right * l.radius).map_or(0., |q| q.distance(p));
-            let you = id == a.id;
+            let you = !watching && id == a.id;
             // Keep close-up labels above the battlements, not across the roofs.
             let capital = coord(CAPITALS[id - 1]);
             let near_keep = a.view.1 < 520. && l.at.distance(capital) < 65.;
@@ -534,9 +547,17 @@ impl<'a> Ui<'a> {
             if p.y < 90. || p.y > h - 20. || p.x < -40. || p.x > w + 40. {
                 continue;
             }
-            let allied = a.game.realms[a.id].allied(id);
+            let allied = !watching && a.game.realms[a.id].allied(id);
             if a.view.1 < 1150. && !pause_menu {
-                self.banner(id, p, r.army, you, allied, a.human[id], &mut placed);
+                self.banner(
+                    id,
+                    p,
+                    r.army,
+                    you,
+                    allied,
+                    a.human[id] && !a.game.realms[id].resigned,
+                    &mut placed,
+                );
                 continue;
             }
             let name = NAMES[id];
@@ -573,7 +594,7 @@ impl<'a> Ui<'a> {
                 Color::new(0.01, 0.03, 0.05, 0.8),
             );
             self.text(&army, p.x - aw / 2., p.y + small + 4., small, team(id));
-            if a.human[id] && !you {
+            if (a.human[id] && !a.game.realms[id].resigned) && !you {
                 draw_circle(p.x - tw / 2. - 9., p.y - size * 0.35, 3.5, team(id))
             }
         }
@@ -688,16 +709,22 @@ impl<'a> Ui<'a> {
                         rgb(0x7fd8ea),
                     )
                 });
-                let (title, lines): (String, Vec<(String, Color)>) = if false {
-                    unreachable!()
-                } else if me.area == 0 {
+                let (title, lines): (String, Vec<(String, Color)>) = if watching {
                     (
                         if owner == 0 {
                             "Unclaimed wilds".into()
                         } else {
                             NAMES[owner].into()
                         },
-                        vec![("Spectating".into(), FAINT)],
+                        if owner == 0 {
+                            vec![("Spectating".into(), FAINT)]
+                        } else {
+                            let realm = &a.game.realms[owner];
+                            vec![(
+                                format!("{} troops  /  {} gold", realm.army, realm.gold),
+                                team(owner),
+                            )]
+                        },
                     )
                 } else if owner == a.id {
                     let mut v = vec![(format!("{} troops garrisoned", me.army), FAINT)];
@@ -790,6 +817,9 @@ impl<'a> Ui<'a> {
         let width = self.width_of(&status, 15.) + 26.;
         box_at(14., 87., width, 27.);
         self.text(&status, 27., 106., 15., GOLD);
+        if a.multiplayer() && self.button("Chat  /  Enter", 14., 122., 150., false) {
+            a.enter(CHAT);
+        }
         self.seal(9, 46., 47., 51.);
         draw_text_ex(
             "OFFENSIVE",
@@ -867,39 +897,64 @@ impl<'a> Ui<'a> {
         let x = (w - 602.) / 2.;
         box_at(x, y, 602., 88.);
         self.area(x, y, 602., 88.);
-        for (i, s) in ["Conquer", "Build", "Economy", "Trade"].iter().enumerate() {
-            let px = x + 13. + i as f32 * 94.;
-            let tab = if i == 3 { 8 } else { i };
-            let name = if tab == 8 && a.market.pending.iter().any(|o| o.to == a.id) {
-                "Trade !"
-            } else {
-                s
-            };
-            if self.command(i, name, px, y, tab == a.panel) {
-                a.panel = if a.panel == tab { 0 } else { tab }
+        if watching {
+            let replay = a.playback.is_some();
+            self.text(
+                if replay { "Watching replay" } else { "Spectating" },
+                x + 22.,
+                y + 36.,
+                25.,
+                GOLD,
+            );
+            self.text(
+                if !replay && a.host.is_some() {
+                    "Free camera  /  Leaving closes the room"
+                } else {
+                    "Free camera  /  Drag to pan and scroll to zoom"
+                },
+                x + 22.,
+                y + 66.,
+                16.,
+                WHITE,
+            );
+            if !replay && self.button("Leave match", x + 422., y + 25., 160., false) {
+                a.enter(RESIGN);
             }
+        } else {
+            for (i, s) in ["Conquer", "Build", "Economy", "Trade"].iter().enumerate() {
+                let px = x + 13. + i as f32 * 94.;
+                let tab = if i == 3 { 8 } else { i };
+                let name = if tab == 8 && a.market.pending.iter().any(|o| o.to == a.id) {
+                    "Trade !"
+                } else {
+                    s
+                };
+                if self.command(i, name, px, y, tab == a.panel) {
+                    a.panel = if a.panel == tab { 0 } else { tab }
+                }
+            }
+            let tx = x + 403.;
+            self.text("ATTACK FORCE", tx, y + 27., 13., FAINT);
+            self.text(&format!("{}%", a.force), tx + 130., y + 28., 19., GOLD);
+            a.force = self.slider(tx, y + 45., 179., a.force, 5, 95);
+            self.text(
+                &format!(
+                    "{} troops",
+                    a.game.realms[a.id].free() * a.force as i64 / 100
+                ),
+                tx,
+                y + 71.,
+                18.,
+                WHITE,
+            );
         }
-        let tx = x + 403.;
-        self.text("ATTACK FORCE", tx, y + 27., 13., FAINT);
-        self.text(&format!("{}%", a.force), tx + 130., y + 28., 19., GOLD);
-        a.force = self.slider(tx, y + 45., 179., a.force, 5, 95);
-        self.text(
-            &format!(
-                "{} troops",
-                a.game.realms[a.id].free() * a.force as i64 / 100
-            ),
-            tx,
-            y + 71.,
-            18.,
-            WHITE,
-        );
         // Active fronts: click a row to fly there, x to recall just that front.
         let waves: Vec<(usize, usize, i64)> = a.game.realms[a.id]
             .waves
             .iter()
             .map(|w| (w.target, w.enemy, w.budget))
             .collect();
-        if !waves.is_empty() {
+        if !watching && !waves.is_empty() {
             let top = y - 14. - 30. * waves.len() as f32 - 22.;
             box_at(14., top, 242., 30. * waves.len() as f32 + 30.);
             self.area(14., top, 242., 30. * waves.len() as f32 + 30.);
@@ -1084,7 +1139,7 @@ impl<'a> Ui<'a> {
                 )
             }
         }
-        if a.panel == 0 {
+        if a.panel == 0 && !watching {
             let r = &a.game.realms[a.id];
             let msg = if a.paused && a.client.is_some() {
                 "Paused by host".into()
@@ -1103,8 +1158,6 @@ impl<'a> Ui<'a> {
                     },
                     r.army - r.free()
                 )
-            } else if r.area == 0 {
-                "Your capital fell   /   Spectating".into()
             } else {
                 "Select a frontier    /    Scroll to zoom    /    Drag to pan".into()
             };
@@ -1314,6 +1367,66 @@ impl<'a> Ui<'a> {
             self.menu(a, font)
         }
     }
+    fn chat(&mut self, a: &mut App, x: f32, y: f32) {
+        if !a.spectating() {
+            for (i, text) in ["Need gold", "Ally?", "Thanks", "Retreat"]
+                .iter()
+                .enumerate()
+            {
+                if self.button(text, x + 112. * i as f32, y + 82., 106., false) {
+                    a.send_chat(text);
+                }
+            }
+            if self.button("<", x, y + 132., 48., false) {
+                a.chat_target = (a.chat_target + N - 2) % N + 1;
+            }
+            if self.button(">", x + 394., y + 132., 48., false) {
+                a.chat_target = a.chat_target % N + 1;
+            }
+            let attack = format!("Attack {}", NAMES[a.chat_target]);
+            if self.button(&attack, x + 56., y + 132., 330., false) {
+                a.send_chat(&attack);
+            }
+            self.text(
+                "Type a message  /  48 characters  /  One every 2 seconds",
+                x,
+                y + 207.,
+                15.,
+                FAINT,
+            );
+            box_at(x, y + 222., 442., 40.);
+            let mut visible = a.draft.as_str();
+            while self.width_of(visible, 16.) > 410. {
+                visible = &visible[1..];
+            }
+            self.text(&format!("{visible}_"), x + 10., y + 248., 16., WHITE);
+            if self.button("Send  /  Enter", x, y + 274., 442., true) {
+                let text = std::mem::take(&mut a.draft);
+                a.send_chat(&text);
+            }
+        } else {
+            self.text("Spectating  /  Read only", x, y + 110., 17., FAINT);
+        }
+        self.text("Mute a realm on this device", x, y + 348., 16., FAINT);
+        if self.button("<", x, y + 360., 48., false) {
+            a.chat_target = (a.chat_target + N - 2) % N + 1;
+        }
+        if self.button(">", x + 394., y + 360., 48., false) {
+            a.chat_target = a.chat_target % N + 1;
+        }
+        let muted = a.muted[a.chat_target];
+        let label = format!(
+            "{} {}",
+            if muted { "Unmute" } else { "Mute" },
+            NAMES[a.chat_target]
+        );
+        if self.button(&label, x + 56., y + 360., 330., muted) {
+            a.muted[a.chat_target] = !muted;
+        }
+        if self.button("Back to map", x, y + 420., 442., false) {
+            a.enter(0);
+        }
+    }
     fn menu(&mut self, a: &mut App, font: &Font) {
         let x = self.w / 2. - 253.;
         let y = self.h / 2. - 244.;
@@ -1325,7 +1438,10 @@ impl<'a> Ui<'a> {
             4 if cfg!(target_arch = "wasm32") => "Online multiplayer",
             4 => "Multiplayer",
             5 => "Controls",
-            6 if a.game.winner == a.id => "Victory",
+            CHAT => "Room chat",
+            RESIGN if a.spectating() => "Leave match?",
+            RESIGN => "Resign?",
+            6 if a.game.winner == a.id && !a.spectating() => "Victory",
             6 => "Match complete",
             _ => "Offensive Front",
         };
@@ -1341,7 +1457,45 @@ impl<'a> Ui<'a> {
                 ..Default::default()
             },
         );
-        if a.panel == 6 {
+        if a.panel == CHAT {
+            self.chat(a, x + 32., y);
+        } else if a.panel == RESIGN {
+            let leave = a.spectating();
+            let note = if !leave {
+                "AI takes over permanently. You can keep watching."
+            } else if a.host.is_some() {
+                "This closes the room for everyone."
+            } else {
+                "Return to the title screen."
+            };
+            self.text(note, x + 32., y + 130., 17., WHITE);
+            if self.button(
+                if leave {
+                    "Leave match"
+                } else {
+                    "Resign and spectate"
+                },
+                x + 32.,
+                y + 208.,
+                442.,
+                false,
+            ) {
+                if leave {
+                    let full = a.full;
+                    *a = App::new();
+                    a.full = full;
+                } else {
+                    a.order("resign", 0, 0);
+                    if a.client.is_none() {
+                        a.paused = false;
+                    }
+                    a.enter(0);
+                }
+            }
+            if self.button("Cancel", x + 32., y + 268., 442., true) {
+                a.enter(0);
+            }
+        } else if a.panel == 6 {
             self.summary(a, x, y);
         } else if a.panel == 3 {
             self.text(
@@ -1362,6 +1516,11 @@ impl<'a> Ui<'a> {
                 "Controls",
                 "",
                 "Quit to desktop",
+                if a.spectating() {
+                    "Leave match"
+                } else {
+                    "Resign"
+                },
             ]
             .iter()
             .enumerate()
@@ -1400,7 +1559,9 @@ impl<'a> Ui<'a> {
                 if i == 3 && (a.host.is_some() || a.client.is_some()) {
                     continue;
                 }
-                if cfg!(target_arch = "wasm32") && i == 5 {
+                if (cfg!(target_arch = "wasm32") && i == 5)
+                    || (i == 6 && ((a.game.winner != 0 && !a.spectating()) || a.playback.is_some()))
+                {
                     continue;
                 }
                 if self.button(s, x + 32., by, 442., i == 0) {
@@ -1413,6 +1574,7 @@ impl<'a> Ui<'a> {
                         }
                         2 => a.enter(4),
                         3 => a.enter(5),
+                        6 => a.enter(RESIGN),
                         _ => a.quit = true,
                     }
                 }
@@ -1454,7 +1616,15 @@ impl<'a> Ui<'a> {
                     let py = y + 163. + ((i - 1) % 7) as f32 * 29.;
                     draw_circle(px, py - 6., 5., team(i));
                     self.text(
-                        &format!("{}  {}", NAMES[i], if human { "PLAYER" } else { "AI" }),
+                        &format!(
+                            "{}  {}",
+                            NAMES[i],
+                            if human && !a.game.realms[i].resigned {
+                                "PLAYER"
+                            } else {
+                                "AI"
+                            }
+                        ),
                         px + 14.,
                         py,
                         16.,
@@ -2011,7 +2181,11 @@ impl Ui<'_> {
             &format!(
                 "{}   /   {}",
                 NAMES[id],
-                if a.human[id] { "Player" } else { "Bot" }
+                if a.human[id] && !a.game.realms[id].resigned {
+                    "Player"
+                } else {
+                    "Bot"
+                }
             ),
             x + 229.,
             top + 83.,
@@ -2428,7 +2602,7 @@ impl Ui<'_> {
     fn summary(&mut self, a: &mut App, x: f32, y: f32) {
         let win = a.game.winner;
         self.text(
-            &if win == a.id {
+            &if win == a.id && !a.spectating() {
                 "Your banner flies over the Shattered Isles".to_string()
             } else {
                 format!("{} conquered the islands", NAMES[win])

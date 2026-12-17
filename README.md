@@ -21,6 +21,10 @@ Rooms use PeerJS Cloud for signaling and WebRTC data channels for game traffic. 
 
 Ctrl+click the map to share a 12-second rally beacon with everyone. Press F3 for FPS and F2 to change graphics mode. Performance mode activates automatically after sustained low FPS.
 
+**Room chat:** Press **Enter** on the map for presets, an attack target or a short public message. The host limits each seat to one message every two seconds and 48 printable ASCII characters. Use the arrows beside **Mute** to silence a realm locally. Use updated builds on both ends for chat and resignation.
+
+**Resign or watch:** In a solo campaign or room, choose **Escape → Resign** and confirm to hand your realm permanently to the AI. After resignation or losing your capital, spectate all realms with the free camera. **Leave match** returns to the title screen. A spectating host still controls the clock and must stay connected to keep the room open.
+
 ## Publishing
 
 Push to `main` to build and deploy the static game with GitHub Actions. Install Rust stable and Node.js, run `npm ci`, then run `rustup target add wasm32-unknown-unknown` and `npm run build:pages` to produce `pages-dist/` with relative URLs for the GitHub project path or `game.bergsmaservers.win`. The Pages build never connects to the LAN server. For the custom domain, point the `game` CNAME at `burger-tech.github.io`, then set the domain in Settings → Pages and enable HTTPS after certificate issuance.

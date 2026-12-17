@@ -21,6 +21,12 @@ Choose Relaxed, Standard or Veteran on the welcome screen. The selected difficul
 
 Recruitment compounds at a base rate of 7.5% per game day, calculated in 20 steps. Each of the first 10 barracks adds one percentage point. Depleted armies recruit at least 1.4% of total population per day until the military target is reached. The starting target is 48% or 6,000 troops. Economy shows the current target and supply constraints. Soldiers count toward population and reduce the workforce. Food and gold shortages cause desertion.
 
+## Chat, resignation and spectating
+
+In LAN and online matches, press **Enter** on the map or click **Chat**. Pick **Need gold**, **Ally?**, **Thanks**, **Retreat**, or use the arrows to choose an **Attack** target. These are public messages, not orders. Alternatively type up to 48 printable ASCII characters and press Enter. The host filters messages and relays one per seat every two real seconds. The event feed marks each line with the sender’s realm color. Choose a realm and click **Mute** or **Unmute** to filter future lines locally for this match. Use updated clients and host for these features.
+
+In solo or multiplayer, **Escape → Resign → Resign and spectate** permanently gives the realm and its armies to the AI. You cannot reclaim it or win through it. Losing your capital also puts you in **Spectating** mode. Pan, rotate and zoom normally, inspect any realm and watch all fronts. You can read chat but cannot send messages or orders. Select **Leave match** to exit. The host retains clock controls; leaving as host ends the room for everyone.
+
 ## Grand campaigns and experimental eras
 
 The islands retain their familiar outline but now have 100 times the territory: 129,600,000 tiles, of which 62,546,900 are land. Each tile can be captured separately. The first 2,500 tiles form the productive core; frontier farmland contributes at 1/30 of the core rate to housing, harvests and growth. Click near a capital dot on the minimap to snap to it. Scroll out for the strategic atlas. Lighting changes with the moving sun on terrain, waves and buildings.

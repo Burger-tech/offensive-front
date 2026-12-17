@@ -285,7 +285,7 @@ impl Host {
                     (i != 1 || verifier.is_some())
                         && !human[i]
                         && self.holds[i].is_none()
-                        && g.realms[i].area > 0
+                        && !g.realms[i].spectating()
                 })
             });
             if let Some(i) = seat {
@@ -475,6 +475,8 @@ impl Client {
                 }
                 if !matches!(s.speed, 1 | 3 | 6)
                     || (s.fresh && s.runs.is_none())
+                    || s.market.chat.len() > crate::trade::CHAT_HISTORY
+                    || s.market.chat.iter().any(|line| !line.valid())
                     || s.difficulty > 2
                     || !s.market.valid_offers(s.steps)
                     || !(1..=N).contains(&s.seat)
@@ -673,10 +675,14 @@ mod tests {
         let b = Client::connect_with(addr, [42; 16]).unwrap();
         h.poll(&mut g, &mut who, &mut market);
         c.order("build", 0, 0);
+        c.order("chat:  Need\n gold!\u{202e}", 3, 0);
+        c.order("chat:spam", 0, 0);
+        b.order(&format!("chat:{}", "x".repeat(100)), 0, 0);
         b.order("attack", CAPITALS[2] + 40, 40);
         for _ in 0..100 {
             h.poll(&mut g, &mut who, &mut market);
-            if !g.realms[3].waves.is_empty() && g.realms[2].build[0] == 2 {
+            if market.chat.len() >= 2 && !g.realms[3].waves.is_empty() && g.realms[2].build[0] == 2
+            {
                 break;
             }
             thread::sleep(Duration::from_millis(5))
@@ -720,6 +726,16 @@ mod tests {
                 })
                 .unwrap();
             assert_eq!(msg.seat, seat);
+            assert_eq!(msg.market.chat.len(), 2);
+            let from = |id| {
+                msg.market
+                    .chat
+                    .iter()
+                    .find(|line| line.sender == id)
+                    .unwrap()
+            };
+            assert_eq!(from(2).text, "Need gold!");
+            assert_eq!(from(3).text.len(), crate::trade::CHAT_LIMIT);
             assert_eq!(msg.steps, 60);
             assert_eq!(msg.realms[2].build[0], 2);
             assert_eq!(msg.realms[5].fleets[0].troops, 300);

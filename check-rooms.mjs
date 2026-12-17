@@ -49,6 +49,8 @@ async function player(invite) {
       window.seat = state.seat;
       window.backup = !!state.recovery;
       window.farm = state.realms[2].build[0];
+      window.chat = state.market.chat;
+      window.resigned = state.realms[2].resigned;
       window.beacon = state.market.beacons?.[2];
     };
     ${await readFile("pages-dist/game.js", "utf8")} `}));
@@ -115,6 +117,11 @@ try {
     await guest.waitForFunction(() => Number(document.querySelector('canvas').dataset.steps) > 5);
     console.log('Guest clock advanced with host');
     await buildFarm(guest);
+    const frame = () => guest.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+    await guest.keyboard.press('Enter');
+    await frame();
+    await guest.mouse.click(470,236); // Need gold
+    await guest.waitForFunction(() => window.chat?.some(m => m.sender === 2 && m.text === 'Need gold'));
     if (!live) {
       assert.equal(await guest.evaluate(() => window.backup), true);
       await guest.evaluate(() => importObject.env.room_close(1));
@@ -123,6 +130,18 @@ try {
       await guest.keyboard.press('Enter');
       await guest.waitForFunction(() => window.seat === 2 && window.farm === 2 && window.backup);
       console.log('Guest reclaimed the same nation and farm');
+    }
+    await guest.keyboard.press('Escape');
+    await frame();
+    await guest.mouse.click(620,594); // Resign
+    await frame();
+    assert.equal(await guest.evaluate(() => window.resigned), false);
+    await guest.mouse.click(620,364); // Confirm
+    await guest.waitForFunction(() => window.resigned);
+    const steps = await guest.evaluate(() => Number(document.querySelector('canvas').dataset.steps));
+    await guest.waitForFunction(n => Number(document.querySelector('canvas').dataset.steps) > n, steps);
+    console.log('Host relayed guest chat and kept the resigned guest spectating');
+    if (!live) {
       await host.close();
       await guest.waitForFunction(() => window.lost);
       await guest.mouse.click(550,282);
