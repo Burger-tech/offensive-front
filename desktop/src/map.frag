@@ -12,6 +12,7 @@ uniform sampler2D Environment;
 #endif
 uniform float photo;
 uniform float grid;
+uniform float strongBorders;
 uniform vec2 keep;
 uniform sampler2D Heat;
 uniform float clock;
@@ -219,7 +220,7 @@ void main(){
   float inner=0.;
   vec3 trim=owner;
   if(photo<.5 && min(local.x,local.y)>.004 && max(local.x,local.y)<.996 && dist<670.){
-   float width=clamp(dist*.0034,.58,1.8);
+   float width=clamp(dist*.0034,.58,1.8)*(1.+strongBorders);
    vec2 h=vec2(width,0.)/768.;
    vec3 a=texture2D(Detail,local+h).rgb;
    vec3 b=texture2D(Detail,local-h).rgb;
@@ -230,12 +231,17 @@ void main(){
     float delta=length(owner-avg)/max(.15,length(owner));
     inner=smoothstep(.016,.19,delta);
     edge=smoothstep(.125,.39,delta);
+    if(strongBorders>.5){
+     float contrast=max(length(a-b),length(c-d));
+     edge=smoothstep(.065,.16,contrast);
+     inner=smoothstep(.015,.065,contrast);
+    }
    }else if(length(avg)>.06){
     trim=avg/max(max(avg.r,avg.g),avg.b);
     edge=smoothstep(.12,.41,length(avg));
    }
   }else if(length(owner)>.05){
-   vec2 d=clamp(dist/360.,1.,24.)/vec2(14400.,9000.);
+   vec2 d=clamp(dist/360.,1.,24.)*(1.+strongBorders)/vec2(14400.,9000.);
    edge=min(1.,differs(owner,uv+vec2(d.x,0.))+differs(owner,uv-vec2(d.x,0.))+differs(owner,uv+vec2(0.,d.y))+differs(owner,uv-vec2(0.,d.y)));
   }
   if(length(owner)>.05){
@@ -287,7 +293,10 @@ void main(){
   // Preserve territorial boundaries in dark light without tinting the UI.
   color=blueHour(color);
   color=mix(color,trim*.74+vec3(.01,.02,.04),inner*.89);
-  color=mix(color,mix(trim,vec3(1.,.97,.78),.56),edge);
+  if(strongBorders>.5){
+   color=mix(color,vec3(.026,.045,.07),max(inner,edge));
+   color=mix(color,vec3(1.),smoothstep(.25,.8,edge));
+  }else color=mix(color,mix(trim,vec3(1.,.97,.78),.56),edge);
   float heat=texture2D(Heat,uv).r;
   if(heat>.01 && photo<.5){
    float flicker=.75+.25*sin(clock*11.+f(point.xz*.6)*9.);

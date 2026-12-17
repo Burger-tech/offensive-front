@@ -27,6 +27,14 @@ In LAN and online matches, press **Enter** on the map or click **Chat**. Pick **
 
 In solo or multiplayer, **Escape → Resign → Resign and spectate** permanently gives the realm and its armies to the AI. You cannot reclaim it or win through it. Losing your capital also puts you in **Spectating** mode. Pan, rotate and zoom normally, inspect any realm and watch all fronts. You can read chat but cannot send messages or orders. Select **Leave match** to exit. The host retains clock controls; leaving as host ends the room for everyone.
 
+## Accessibility and controls
+
+During a match, press Escape and choose **Accessibility**. Click the palette to cycle between Original, Deuteranopia / Protanopia and Tritanopia. The choice follows each realm on the map, minimap, banners and match report. Turn on **Strong borders** for wider, high-contrast territory outlines independent of hue. Hover over a line in the match report to read the nearest realm and its territory share.
+
+**Interface scale** cycles through Auto and 75%–200% in 25-point steps. Auto uses the window’s DPI-adjusted size. The HUD and menus each cap the requested scale to fit the window.
+
+**Escape → Rebind keys** lists the current bindings for camera movement, panels, placement (including B for roads), pause, speed, home, recall and survey grid. Click an action, then press a letter (except M), digit, arrow, Space or Tab. If a key is taken, the screen names the conflicting action; pick a different key or press Escape to cancel. **Reset defaults** restores only the bindings. Changes are local and saved automatically in the same settings file as audio on desktop, or in browser local storage when available.
+
 ## Grand campaigns and experimental eras
 
 The islands retain their familiar outline but now have 100 times the territory: 129,600,000 tiles, of which 62,546,900 are land. Each tile can be captured separately. The first 2,500 tiles form the productive core; frontier farmland contributes at 1/30 of the core rate to housing, harvests and growth. Click near a capital dot on the minimap to snap to it. Scroll out for the strategic atlas. Lighting changes with the moving sun on terrain, waves and buildings.
