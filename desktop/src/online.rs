@@ -99,7 +99,7 @@ impl Client {
         }
         let (mut wire, pipe) = pair();
         wire._online = Some(Session::start(code.into(), Some(pipe))?);
-        Ok(Self(wire))
+        Ok(Self(wire, Default::default()))
     }
 }
 

@@ -29,7 +29,7 @@ use world::*;
 fn conf() -> macroquad::conf::Conf {
     macroquad::conf::Conf {
         miniquad_conf: Conf {
-            window_title: "Offensive Front  |  Shattered Isles".into(),
+            window_title: "Offensive Front".into(),
             window_width: 1280,
             window_height: 720,
             sample_count: 4,
@@ -51,6 +51,9 @@ struct App {
     receipt: usize,
     partner: usize,
     welcome: bool,
+    preset: usize,
+    seed: String,
+    editing_seed: bool,
     highlight: Option<(usize, usize, f64)>,
     id: usize,
     host: Option<Host>,
@@ -159,6 +162,7 @@ fn mini(g: &Game) -> Vec<u8> {
 }
 impl App {
     fn new() -> Self {
+        select_map(MapChoice::default());
         let game = Game::desktop();
         let mut human = vec![false; N + 1];
         human[1] = true;
@@ -169,6 +173,9 @@ impl App {
             receipt: 0,
             partner: 2,
             welcome: true,
+            preset: 0,
+            seed: "1".into(),
+            editing_seed: false,
             highlight: None,
             id: 1,
             host: None,
@@ -182,7 +189,7 @@ impl App {
             panel: 7,
             notice: String::new(),
             until: 0.,
-            focus: coord(CAPITALS[0]),
+            focus: coord(atlas().capitals[0]),
             yaw: 0.,
             tilt: 0.72,
             distance: 235.,
@@ -198,7 +205,7 @@ impl App {
             areas: vec![],
             threats: 0,
             pacts: 0,
-            view: (coord(CAPITALS[0]), 235., 0., 0.72),
+            view: (coord(atlas().capitals[0]), 235., 0., 0.72),
             history: vec![],
             peak_army: 0,
             taken: 0,
@@ -323,7 +330,7 @@ impl App {
             }
             for id in 1..areas.len() {
                 if self.areas[id] > 0 && areas[id] == 0 {
-                    let by = g.tiles[CAPITALS[id - 1]] as usize;
+                    let by = g.tiles[atlas().capitals[id - 1]] as usize;
                     let (msg, c, sound) = if id == self.id {
                         (
                             format!("Your capital fell to {}", NAMES[by]),
@@ -399,13 +406,34 @@ impl App {
         self.panel = 0;
         self.home();
         self.distance = 174.;
-        let offset = building_pos(self.id, kind, n) - coord(CAPITALS[self.id - 1]);
+        let offset = building_pos(self.id, kind, n) - coord(atlas().capitals[self.id - 1]);
         self.yaw = offset.x.atan2(offset.z) - 0.68;
         self.focus += offset * 0.22;
         self.say(&format!(
             "{} built • H for regional view",
             ["Farm", "Town", "Market", "Barracks"][kind]
         ))
+    }
+    fn choice(&self) -> MapChoice {
+        let n = self.seed.parse().unwrap_or(0);
+        match self.preset {
+            1 => MapChoice::Archipelago(n),
+            2 => MapChoice::Continents(n),
+            3 => MapChoice::Pangaea(n),
+            _ => MapChoice::ShatteredIsles,
+        }
+    }
+    fn start_campaign(&mut self) {
+        if self.welcome && self.choice() != atlas().choice {
+            let (eras, difficulty) = (self.game.eras, self.game.difficulty);
+            select_map(self.choice());
+            self.game.tiles = Vec::new();
+            self.game = Game::desktop();
+            self.game.eras = eras;
+            self.game.difficulty = difficulty;
+            self.home();
+        }
+        self.welcome = false;
     }
     fn host(&mut self, online: bool) {
         #[cfg(target_arch = "wasm32")]
@@ -418,8 +446,8 @@ impl App {
         };
         match connection {
             Ok(h) => {
+                self.start_campaign();
                 self.host = Some(h);
-                self.welcome = false;
                 self.paused = true;
             }
             Err(_) => self.say(if online {
@@ -555,10 +583,10 @@ impl App {
             let me = &self.game.realms[self.id];
             self.say(if self.game.tiles[a] as usize != self.id {
                 "Ports stand on your own coast"
-            } else if MAP[a - 1] != 255
-                && MAP[a + 1] != 255
-                && MAP[a - W] != 255
-                && MAP[a + W] != 255
+            } else if atlas().map[a - 1] != 255
+                && atlas().map[a + 1] != 255
+                && atlas().map[a - W] != 255
+                && atlas().map[a + W] != 255
             {
                 "Ports must touch the sea"
             } else if me.gold < me.port_price() {
@@ -609,8 +637,8 @@ impl App {
                 "Too close to another of your forts"
             })
         } else if key == "attack"
-            && a < MAP.len()
-            && MAP[a] != 255
+            && a < TILES
+            && atlas().map[a] != 255
             && !self.game.by_land(self.id, a)
         {
             self.say(if fleets >= MAX_FLEETS {
@@ -714,7 +742,7 @@ impl App {
                         army.goal = goal
                     }
                 } else {
-                    let home = self.labels[id].map_or(coord(CAPITALS[id - 1]), |l| l.at);
+                    let home = self.labels[id].map_or(coord(atlas().capitals[id - 1]), |l| l.at);
                     let start = if g.island(tile(home)) == island {
                         home
                     } else {
@@ -741,7 +769,7 @@ impl App {
         }
     }
     fn home(&mut self) {
-        self.focus = coord(CAPITALS[self.id - 1]);
+        self.focus = coord(atlas().capitals[self.id - 1]);
         self.distance = 235.;
         self.yaw = 0.;
         self.tilt = 0.72
@@ -754,21 +782,28 @@ impl App {
             self.say("Room service unavailable. Try hosting again.");
         }
         if let Some(h) = &mut self.host {
-            h.poll(&mut self.game, &mut self.human, &mut self.market)
+            if h.poll(&mut self.game, &mut self.human, &mut self.market) {
+                self.say(net::MISMATCH);
+            }
         }
         while let Some(c) = &self.client {
             match c.receive() {
                 Ok(Some(s)) => {
                     if s.fresh {
-                        if !cfg!(target_arch = "wasm32") {
-                            self.game = Game::desktop();
-                        }
+                        self.game.tiles = Vec::new();
+                        self.game = Game::desktop();
+                        self.armies.clear();
+                        self.road.clear();
+                        self.history.clear();
+                        self.placing = None;
+                        self.reach.0 = usize::MAX;
+                        self.plan = (0, u64::MAX, None);
                         self.panel = 0;
                         self.id = s.seat;
                         self.areas.clear();
                         self.sighted.clear();
                         self.home();
-                        self.say("Joined multiplayer match")
+                        self.say(&format!("Joined {}", s.map.label()))
                     }
                     let old = self.game.realms[self.id].build;
                     let forts = self.game.realms[self.id].forts.len();
@@ -808,10 +843,11 @@ impl App {
                     }
                 }
                 Ok(None) => break,
-                Err(_) => {
+                Err(message) => {
+                    self.game.tiles = Vec::new();
                     *self = Self::new();
                     self.enter(4);
-                    self.say("Room unavailable, disconnected or full");
+                    self.say(message);
                     break;
                 }
             }
@@ -860,7 +896,7 @@ impl App {
         if self.panel == 7 {
             self.yaw += dt * 0.038;
             let angle = Quat::from_rotation_y(self.yaw - 0.63);
-            let focus = coord(CAPITALS[0]) + Vec3::Y * 12. - angle * Vec3::X * 16.;
+            let focus = coord(atlas().capitals[0]) + Vec3::Y * 12. - angle * Vec3::X * 16.;
             return Camera3D {
                 position: focus + angle * vec3(0., 16., 69.),
                 target: focus,
@@ -1047,7 +1083,7 @@ impl App {
                     Some(Place::Route) => return self.order("route", i, 0),
                     None => {}
                 }
-                if MAP[i] == 255 {
+                if atlas().map[i] == 255 {
                     // Clicking open water moves the nearest warship there.
                     if self.game.realms[self.id].warships.is_empty() {
                         self.say("Select land to advance  •  warships answer clicks on water");
@@ -1074,6 +1110,7 @@ async fn main() {
     audio::load();
     audio::start();
     let mut world = World::new();
+    let mut rendered = atlas().choice;
     let mut a = App::new();
     #[cfg(target_arch = "wasm32")]
     {
@@ -1144,7 +1181,8 @@ async fn main() {
         {
             // Play as the first realm with a coastline.
             if let Some(id) = (1..=N).find(|&id| {
-                a.game.realms[id].area > 0 && a.game.voyage(id, CAPITALS[0].max(1)).is_some()
+                a.game.realms[id].area > 0
+                    && a.game.voyage(id, atlas().capitals[0].max(1)).is_some()
             }) {
                 a.human[a.id] = false;
                 a.id = id;
@@ -1152,12 +1190,12 @@ async fn main() {
             }
             let id = a.id;
             if a.game.realms[id].fleets.is_empty() {
-                let home = a.game.island(CAPITALS[id - 1]);
-                let mut spots: Vec<usize> = (W..MAP.len() - W)
+                let home = a.game.island(atlas().capitals[id - 1]);
+                let mut spots: Vec<usize> = (W..TILES - W)
                     .step_by(97)
-                    .filter(|&i| MAP[i] != 255 && a.game.island(i) != home)
+                    .filter(|&i| atlas().map[i] != 255 && a.game.island(i) != home)
                     .collect();
-                let c = CAPITALS[id - 1];
+                let c = atlas().capitals[id - 1];
                 spots.sort_by_key(|&i| (i % W).abs_diff(c % W) + (i / W).abs_diff(c / W));
                 for i in spots {
                     if a.game.command(id, "attack", i, 60) {
@@ -1199,7 +1237,7 @@ async fn main() {
                 .iter()
                 .filter(|(p, inward, _)| {
                     let mid = tile(*p + Vec3::Z * 21.);
-                    inward.z < 0. && (mid - 15..=mid + 15).all(|i| MAP[i] == 255)
+                    inward.z < 0. && (mid - 15..=mid + 15).all(|i| atlas().map[i] == 255)
                 })
                 .nth(20)
             {
@@ -1242,11 +1280,11 @@ async fn main() {
                     a.yaw = if kind == 1 { 2.6 } else { 0.32 };
                     Some(building_pos(a.id, kind, 0))
                 }
-                "capital" => Some(coord(CAPITALS[0])),
-                "shore" => (0..BASE.len())
-                    .filter(|&i| BASE[i] != 255 && BASE[i + CW] == 255)
+                "capital" => Some(coord(atlas().capitals[0])),
+                "shore" => (0..CELLS)
+                    .filter(|&i| atlas().base[i] != 255 && atlas().base[i + CW] == 255)
                     .map(center)
-                    .min_by_key(|&i| coord(i).distance_squared(coord(CAPITALS[0])) as usize)
+                    .min_by_key(|&i| coord(i).distance_squared(coord(atlas().capitals[0])) as usize)
                     .map(coord),
                 "front" => g
                     .realms
@@ -1269,17 +1307,17 @@ async fn main() {
                     .flat_map(|r| r.ports.iter())
                     .next()
                     .map(|&p| coord(p)),
-                "river" => (0..MAP.len())
+                "river" => (0..TILES)
                     .filter(|&i| rivers().strength[cell(i)] == 255)
                     .min_by(|&p, &q| {
-                        let c = coord(CAPITALS[a.id - 1]);
+                        let c = coord(atlas().capitals[a.id - 1]);
                         coord(p).distance(c).total_cmp(&coord(q).distance(c))
                     })
                     .map(coord),
-                "coast" => (0..MAP.len())
+                "coast" => (0..TILES)
                     .filter(|&i| g.tiles[i] as usize == a.id && coastal(i))
                     .min_by(|&p, &q| {
-                        let c = coord(CAPITALS[a.id - 1]);
+                        let c = coord(atlas().capitals[a.id - 1]);
                         coord(p).distance(c).total_cmp(&coord(q).distance(c))
                     })
                     .map(coord),
@@ -1404,15 +1442,22 @@ async fn main() {
             show_fps = !show_fps;
         }
 
+        a.network();
+        if rendered != atlas().choice {
+            rendered = atlas().choice;
+            let settings = (world.grid, world.lighting, world.fast, world.trace);
+            drop(world);
+            a.ground = Heights::default();
+            world = World::new();
+            (world.grid, world.lighting, world.fast, world.trace) = settings;
+            a.view = (a.focus, a.distance, a.yaw, a.tilt);
+            elapsed = 0.;
+        }
         if a.ground.0.is_empty() {
             a.ground = world.heights.clone();
             a.game.resync = true;
             refresh = 1.;
             end = 0
-        }
-        a.network();
-        if a.ground.0.is_empty() {
-            continue;
         }
         if a.client.is_none()
             && !a.paused

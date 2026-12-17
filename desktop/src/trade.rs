@@ -165,7 +165,7 @@ impl Exchange {
             return serde_json::from_str::<Vec<usize>>(points).is_ok_and(|p| g.build_road(id, p));
         }
         match key {
-            "beacon" if a < MAP.len() => {
+            "beacon" if a < TILES => {
                 self.beacons[id] = Some((a, g.steps + 12 * TICKS_PER_SEC));
                 true
             }

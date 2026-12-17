@@ -1,6 +1,6 @@
 use crate::game::{
-    along, cell, center, hash, noise, rivers, upland, Game, BASE, CAPITALS, CH, CW, H, MAP, SAIL,
-    SCALE, W, WARSHIP_HP, WARSHIP_SPEED,
+    along, atlas, cell, center, hash, noise, rivers, upland, Game, CELLS, CH, CW, H, SAIL, SCALE,
+    TILES, W, WARSHIP_HP, WARSHIP_SPEED,
 };
 use macroquad::prelude::*;
 #[path = "ambience.rs"]
@@ -47,11 +47,12 @@ pub fn tile(p: Vec3) -> usize {
     p.x.clamp(0., (W - 1) as f32) as usize + W * p.z.clamp(0., (H - 1) as f32) as usize
 }
 fn coast() -> Vec<f32> {
-    let mut d = vec![60f32; BASE.len()];
-    for i in CW..BASE.len() - CW {
+    let terrain = atlas();
+    let mut d = vec![60f32; CELLS];
+    for i in CW..CELLS - CW {
         if [i - CW, i + CW, i - 1, i + 1]
             .iter()
-            .any(|&n| (BASE[i] == 255) != (BASE[n] == 255))
+            .any(|&n| (terrain.base[i] == 255) != (terrain.base[n] == 255))
         {
             d[i] = 0.
         }
@@ -69,7 +70,7 @@ fn coast() -> Vec<f32> {
             .min(d[i + (CW + 1)] + 1.41);
     }
     for i in 0..d.len() {
-        if BASE[i] == 255 {
+        if terrain.base[i] == 255 {
             d[i] = -d[i]
         }
     }
@@ -105,7 +106,8 @@ fn elevation(x: f32, z: f32, d: f32) -> f32 {
     // A ridged spine rather than a single smooth mound at every summit.
     let spine = 1. - (noise(x + noise(x, z, 55.) * 25., z, 39.) * 2. - 1.).abs();
     let peak = (m * m * 305.) * (0.4 + spine * spine * 0.83 + noise(x, z, 13.) * 0.36);
-    let flat = CAPITALS
+    let flat = atlas()
+        .capitals
         .iter()
         .map(|&i| coord(i).distance_squared(vec3(x, 0., z)))
         .fold(9999., f32::min);
@@ -286,6 +288,7 @@ pub struct World {
 }
 impl World {
     pub fn new() -> Self {
+        let terrain = atlas();
         let d = coast();
         let river = rivers();
         let valley = channel_distance(&river.strength);
@@ -305,7 +308,7 @@ impl World {
             })
             .collect();
         let heights = Heights(heights.into_iter().map(|v| v.min(52.)).collect());
-        let mut shadows = vec![0f32; BASE.len()];
+        let mut shadows = vec![0f32; CELLS];
         let mut shadow = |p: Vec3, r: f32, h: f32| {
             for j in 0..=4 {
                 let c = p + vec3(0.78, 0., -0.33) * h * j as f32 * 0.25;
@@ -360,7 +363,7 @@ impl World {
                 let mut corners = [u16::MAX; 31 * 31];
                 for z in oz..oz + 30 {
                     for x in ox..ox + 30 {
-                        if BASE[x + z * CW] == 255 {
+                        if terrain.base[x + z * CW] == 255 {
                             continue;
                         }
                         let c = x + z * CW;
@@ -371,7 +374,9 @@ impl World {
                                 (c - 1, (x, z), (x, z + 1), Vec3::X),
                                 (c + 1, (x + 1, z), (x + 1, z + 1), -Vec3::X),
                             ] {
-                                if BASE[neighbor] != 255 || hash(c as i32, neighbor as i32) > 0.17 {
+                                if terrain.base[neighbor] != 255
+                                    || hash(c as i32, neighbor as i32) > 0.17
+                                {
                                     continue;
                                 }
                                 let (a, b) = (point(u.0, u.1), point(v.0, v.1));
@@ -400,7 +405,7 @@ impl World {
                                     u - 1 + (v - 1) * CW,
                                 ]
                                 .iter()
-                                .any(|&c| BASE[c] == 255);
+                                .any(|&c| terrain.base[c] == 255);
                                 let mut vertex = Vertex::new2(
                                     p,
                                     Vec2::ZERO,
@@ -434,7 +439,8 @@ impl World {
                     || p.y > 13.
                     || noise(p.x, p.z, 100.) < 0.59
                     || hash(x + 12, z) < 0.28
-                    || CAPITALS
+                    || atlas()
+                        .capitals
                         .iter()
                         .any(|&c| coord(c).distance_squared(p) < 1550.)
                 {
@@ -444,7 +450,7 @@ impl World {
                     let angle = hash(x + k, z) * std::f32::consts::TAU;
                     let mut q = p + vec3(angle.cos(), 0., angle.sin()) * k as f32 * 4.5;
                     let idx = tile(q);
-                    if BASE[cell(idx)] == 255 || valley[cell(idx)] < 1. {
+                    if terrain.base[cell(idx)] == 255 || valley[cell(idx)] < 1. {
                         continue;
                     }
                     q.y = heights[idx];
@@ -454,7 +460,7 @@ impl World {
                 }
             }
         }
-        for (j, &i) in CAPITALS.iter().enumerate() {
+        for (j, &i) in atlas().capitals.iter().enumerate() {
             shadow(coord(i), 16., 17.);
             models[sector(i)]
                 .1
@@ -468,7 +474,7 @@ impl World {
                     0,
                     0,
                     0,
-                    if BASE[i] == 255 {
+                    if terrain.base[i] == 255 {
                         (127. + v * 2.) as u8
                     } else {
                         (128. + heights.0[i] * 3.) as u8
@@ -512,13 +518,13 @@ impl World {
             .iter()
             .enumerate()
             .flat_map(|(i, &dist)| {
-                let sign = if BASE[i] == 255 { -1. } else { 1. };
+                let sign = if terrain.base[i] == 255 { -1. } else { 1. };
                 let meters = dist * 10. + sign * 5.;
                 // Pack relief and woodland into spare channels, keeping the
                 // far atlas legible without submitting distant model meshes.
                 let mut hill = 0.5;
                 let mut woods = 0.;
-                if BASE[i] != 255 && i > CW && i + CW < BASE.len() {
+                if terrain.base[i] != 255 && i > CW && i + CW < CELLS {
                     let slope = vec2(
                         heights.0[i - 1] - heights.0[i + 1],
                         heights.0[i - CW] - heights.0[i + CW],
@@ -738,7 +744,7 @@ impl World {
                 if id == 0 || r.area == 0 {
                     return [0; 4];
                 }
-                let delta = coord(CAPITALS[id - 1]).distance(focus);
+                let delta = coord(atlas().capitals[id - 1]).distance(focus);
                 if delta > distance * 1.9 + 500. {
                     return [0; 4];
                 }
@@ -1060,7 +1066,7 @@ impl World {
                 0.48 + 0.22 * (t * 1.8 + x).cos(),
                 z + 3. * (t * 0.14 + x).cos(),
             );
-            if MAP[tile(q)] != 255 {
+            if atlas().map[tile(q)] != 255 {
                 continue;
             }
             let a = q - Vec3::X * 5.;
@@ -1261,7 +1267,7 @@ impl World {
                 for dz in -4i32..=4 {
                     for dx in -4i32..=4 {
                         let i = (p as i64 + dx as i64 + dz as i64 * W as i64) as usize;
-                        if i < MAP.len() && MAP[i] == 255 {
+                        if i < TILES && atlas().map[i] == 255 {
                             out += vec3(dx as f32, 0., dz as f32)
                         }
                     }
@@ -1688,7 +1694,8 @@ impl World {
             self.material.set_uniform("rayOrigin", origin);
             self.props.set_uniform("rayOrigin", origin);
         }
-        let keep = CAPITALS
+        let keep = atlas()
+            .capitals
             .iter()
             .map(|&i| coord(i))
             .min_by_key(|p| p.distance_squared(focus) as u32)
@@ -1753,7 +1760,7 @@ impl World {
         for m in &ships.0 {
             draw_mesh(m)
         }
-        for &i in &CAPITALS {
+        for &i in &atlas().capitals {
             let p = coord(i) + vec3(0., self.heights[i] + 29., -1.);
             if !visible(p, 20.) {
                 continue;
@@ -1878,7 +1885,7 @@ pub fn building_pos(id: usize, kind: usize, n: usize) -> Vec3 {
         * (kind as f32
             + 0.5
             + (n as f32 + 1.5).rem_euclid((3 + ring * 2) as f32) / (3 + ring * 2) as f32);
-    coord(CAPITALS[id - 1]) + vec3(angle.sin(), 0., angle.cos()) * (19. + ring as f32 * 11.)
+    coord(atlas().capitals[id - 1]) + vec3(angle.sin(), 0., angle.cos()) * (19. + ring as f32 * 11.)
 }
 impl Batch {
     fn house(&mut self, p: Vec3, r: f32, h: f32, c: Color) {
@@ -1926,7 +1933,7 @@ mod art_tests {
     fn detailed_assets_fit_renderer_batches() {
         let heights = Heights(vec![2.; CW * CH]);
         let mut batch = Batch(vec![]);
-        let p = coord(CAPITALS[0]);
+        let p = coord(atlas().capitals[0]);
         batch.keep(p, team(1));
         let mut sources = ambience::Sources::default();
         hamlet::populate(&mut batch, 1, &heights, &[1, 1, 1, 0], true, &mut sources);

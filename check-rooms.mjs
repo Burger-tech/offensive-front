@@ -40,13 +40,19 @@ async function player(invite) {
       read(...args);
       if (args[0] !== 1) return;
       const state = JSON.parse(new TextDecoder().decode(new Uint8Array(wasm_memory.buffer,args[1],args[2])));
+      if (state.protocol === 2) return;
+      window.mapChoice = state.map;
       window.farm = state.realms[2].build[0];
       window.beacon = state.market.beacons?.[2];
     };
     ${await readFile("pages-dist/game.js", "utf8")} `}));
   await page.goto(invite || 'https://game.test/');
   await page.waitForSelector('canvas[data-phase="welcome"]',{timeout:60000});
-  if (!invite) await page.mouse.click(300,520);
+  if (!invite) {
+    await page.mouse.click(300,145); // Archipelago
+    await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+    await page.mouse.click(300,520);
+  }
   await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
   return page;
 }
@@ -101,6 +107,7 @@ try {
     if (!live) assert.equal(clients.size,1);
     await guest.keyboard.press('Enter');
     await guest.waitForFunction(() => window.farm === 1, null, {timeout:60000});
+    assert.deepEqual(await guest.evaluate(() => window.mapChoice), {Archipelago:1});
     await host.mouse.click(550,580);
     await host.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
     await host.keyboard.press('Space');

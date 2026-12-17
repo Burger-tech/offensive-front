@@ -6,9 +6,13 @@ A territorial strategy game about growing a population, managing an economy and 
 - [Download for Windows](https://github.com/Burger-tech/offensive-front/releases/latest) — extract the ZIP and run `OffensiveFront.exe`.
 - [Desktop guide](desktop/README.md) — 3D campaigns, experimental eras, player-drawn roads and LAN play. Build from source on Linux or Windows with `cargo run --release --locked --manifest-path desktop/Cargo.toml`.
 
+## Campaign maps
+
+The 3D game starts on **Shattered Isles**. Click **Map** on the welcome screen to cycle through **Archipelago**, **Continents** and **Pangaea**. Click **Seed** to replace the number (0–4294967295), or **Random** to roll one. Use the same preset and seed to replay a layout; bot decisions can still vary. The host chooses for everyone, including late joiners. The legacy 2D edition remains on its baked map.
+
 ## Online cross-play
 
-Browser and desktop (1.8.0+) players can host and join the same rooms. On desktop use **Online & LAN multiplayer** and paste a code or invitation with Ctrl+V. Choose **Host LAN** only for desktop-only local matches.
+Browser and desktop players using the same map protocol can host and join the same rooms. Older builds cannot join; update both games if either reports a version mismatch or an older client reports a closed room. On desktop use **Online & LAN multiplayer** and paste a code or invitation with Ctrl+V. Choose **Host LAN** only for desktop-only local matches.
 
 
 1. Host: choose your campaign settings, select **Online multiplayer → Host online room**, and share the 12-digit code privately or use **Copy invite**. Invitation links fill in the code but do not connect until you confirm. You can also host an existing solo campaign.
