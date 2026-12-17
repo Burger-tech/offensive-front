@@ -35,6 +35,8 @@ enum Input {
 pub struct Replay {
     version: String,
     seed: u64,
+    #[serde(default)]
+    map: MapChoice,
     difficulty: usize,
     eras: bool,
     events: Vec<Event>,
@@ -51,6 +53,7 @@ impl Replay {
         Self {
             version: VERSION.into(),
             seed: g.seed,
+            map: atlas().choice,
             difficulty: g.difficulty,
             eras: g.eras,
             events: vec![],
@@ -207,6 +210,11 @@ impl App {
         match Replay::decode(data) {
             Err(msg) => self.say(msg),
             Ok(r) => {
+                if r.map != atlas().choice {
+                    select_map(r.map);
+                    self.game.tiles = Vec::new();
+                    self.game = Game::desktop();
+                }
                 // The welcome screen still owns a pristine map. Reuse it on wasm.
                 self.game.seed = r.seed;
                 self.game.difficulty = r.difficulty;

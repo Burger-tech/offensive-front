@@ -167,7 +167,7 @@ impl Tutorial {
             self.hint = None;
         }
         let (flag, text) =
-            if self.seen & SHORE == 0 && hover.is_some_and(|i| MAP[i] == 255 || coastal(i)) {
+            if self.seen & SHORE == 0 && hover.is_some_and(|i| atlas().map[i] == 255 || coastal(i)) {
                 (
                     SHORE,
                     "Once you hold a coast, click a distant shore to send a fleet.",
@@ -228,7 +228,7 @@ mod tests {
         assert!(text.contains("fort"));
         assert_eq!(guide.hint(me, None, 5.), Some(text));
         assert_eq!(guide.hint(me, None, 8.), None);
-        let sea = MAP.iter().position(|&tile| tile == 255);
+        let sea = atlas().map.iter().position(|&tile| tile == 255);
         assert!(guide.hint(me, sea, 9.).unwrap().contains("fleet"));
         guide.multiplayer();
         assert_eq!(guide.hint(me, sea, 10.), None);

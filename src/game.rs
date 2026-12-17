@@ -15,7 +15,7 @@ impl std::ops::Index<usize> for Islands {
         &self.0[cell(i)]
     }
 }
-pub const N: usize = CAPITALS.len();
+pub const N: usize = 14;
 pub const MAX_FRONTS: usize = 6;
 pub const MAX_FLEETS: usize = 3;
 /// Forts protect every tile of their owner within this many tiles.
@@ -137,7 +137,7 @@ impl Warship {
     }
 }
 fn water(i: usize) -> bool {
-    MAP[i] == 255
+    atlas().map[i] == 255
 }
 pub fn coastal(i: usize) -> bool {
     adjacent(i).iter().any(|&j| water(j))
@@ -175,9 +175,11 @@ pub struct Rivers {
 }
 /// Rivers run from the highlands to the sea through the cheapest valleys.
 /// They depend only on the map, so every machine derives the same ones.
-pub fn rivers() -> &'static Rivers {
-    static RIVERS: std::sync::OnceLock<Rivers> = std::sync::OnceLock::new();
-    RIVERS.get_or_init(carve_rivers)
+pub fn rivers() -> std::sync::Arc<Rivers> {
+    atlas()
+        .rivers
+        .get_or_init(|| std::sync::Arc::new(carve_rivers()))
+        .clone()
 }
 pub fn fordable(i: usize) -> bool {
     rivers().strength[cell(i)] >= FORD
@@ -198,11 +200,12 @@ fn toll(i: usize, cost: f64, forts: &[usize], desktop: bool) -> (f64, usize) {
 }
 fn carve_rivers() -> Rivers {
     use std::cmp::Reverse;
-    let water = |i: usize| BASE[i] == 255;
-    let capitals = CAPITALS.map(cell);
+    let terrain = atlas();
+    let water = |i: usize| terrain.base[i] == 255;
+    let capitals = terrain.capitals.map(cell);
     // Work on a grid of 2×2 tile cells, then draw smooth channels at full resolution.
     const S: usize = 2;
-    let rows = BASE.len() / CW;
+    let rows = CELLS / CW;
     let (cw, ch) = (CW / S, rows / S);
     let cells = cw * ch;
     let centre = |c: usize| ((c % cw * S) as f32 + 1., (c / cw * S) as f32 + 1.);
@@ -280,8 +283,14 @@ fn carve_rivers() -> Rivers {
         }
     }
     // Springs: the most remote highland cells, well apart from each other and from castles.
+    // Shorter catchments on the individual starting islands.
+    let (inland, clearance, min_course) = if terrain.small_islands() {
+        (13, 45., 13)
+    } else {
+        (22, 64., 30)
+    };
     let mut springs: Vec<usize> = (0..cells)
-        .filter(|&c| c % 3 == 0 && c / cw % 3 == 0 && !wet[c] && shore[c] >= 22)
+        .filter(|&c| c % 3 == 0 && c / cw % 3 == 0 && !wet[c] && shore[c] >= inland)
         .collect();
     let rank = |c: usize| cost[c] as f32 * (0.75 + 0.5 * hash(c as i32, 77));
     springs.sort_by(|&a, &b| rank(b).total_cmp(&rank(a)).then(a.cmp(&b)));
@@ -292,15 +301,15 @@ fn carve_rivers() -> Rivers {
             let (a, b) = centre(o);
             (a - x) * (a - x) + (b - z) * (b - z) >= 120. * 120.
         });
-        if spaced && castle(x, z) > 64. {
+        if spaced && castle(x, z) > clearance {
             chosen.push(c)
         }
         if chosen.len() == 18 {
             break;
         }
     }
-    let mut strength = vec![0u8; BASE.len()];
-    let mut flow = vec![[0i8; 2]; BASE.len()];
+    let mut strength = vec![0u8; CELLS];
+    let mut flow = vec![[0i8; 2]; CELLS];
     let mut volume = vec![0u16; cells];
     let mut courses = vec![];
     for &spring in &chosen {
@@ -316,7 +325,7 @@ fn carve_rivers() -> Rivers {
             c = next;
             course.push(c)
         }
-        if course.len() < 30 {
+        if course.len() < min_course {
             continue;
         }
         for &c in &course {
@@ -394,16 +403,16 @@ pub fn road_cost(path: &[usize]) -> i64 {
     50 + (length(path) / 10.).ceil() as i64
 }
 pub fn road_segment(a: usize, b: usize) -> bool {
-    a < MAP.len() && b < MAP.len() && !water(a) && !water(b) && clear(a, b, &|i| !water(i))
+    a < TILES && b < TILES && !water(a) && !water(b) && clear(a, b, &|i| !water(i))
 }
 /// Navigate homogeneous atlas cells; keep exact endpoints for docks and ships.
 fn trace(starts: &[usize], pass: impl Fn(usize) -> bool, goals: &[usize]) -> Option<Vec<usize>> {
     if starts.is_empty() || goals.is_empty() {
         return None;
     }
-    let mut prev = vec![u32::MAX; BASE.len()];
+    let mut prev = vec![u32::MAX; CELLS];
     let mut todo = std::collections::VecDeque::new();
-    let mut end = vec![false; BASE.len()];
+    let mut end = vec![false; CELLS];
     for &g in goals {
         end[cell(g)] = true;
     }
@@ -419,7 +428,7 @@ fn trace(starts: &[usize], pass: impl Fn(usize) -> bool, goals: &[usize]) -> Opt
         }
         let (x, y) = (i % CW, i / CW);
         for j in [i.wrapping_sub(1), i + 1, i.wrapping_sub(CW), i + CW] {
-            if j >= BASE.len() || (j % CW).abs_diff(x) + (j / CW).abs_diff(y) != 1 {
+            if j >= CELLS || (j % CW).abs_diff(x) + (j / CW).abs_diff(y) != 1 {
                 continue;
             }
             if prev[j] == u32::MAX && pass(center(j)) {
@@ -725,13 +734,14 @@ pub struct Game {
 }
 impl Game {
     pub fn new() -> Self {
+        let terrain = atlas();
         let mut g = Self {
             seed: rand::random(),
             realms: (0..=N).map(|_| Realm::new()).collect(),
             steps: 0,
             winner: 0,
-            tiles: MAP.to_vec(),
-            islands: Islands(vec![0; BASE.len()]),
+            tiles: terrain.map.to_vec(),
+            islands: Islands(vec![0; CELLS]),
             beaches: vec![],
             total: 0,
             delta: Vec::new(),
@@ -739,7 +749,7 @@ impl Game {
             eras: false,
             resync: false,
         };
-        for (i, &id) in MAP.iter().enumerate() {
+        for (i, &id) in terrain.map.iter().enumerate() {
             if id == 255 {
                 continue;
             }
@@ -748,17 +758,17 @@ impl Game {
                 g.realms[id as usize].area += 1;
                 g.frontier(i)
             }
-            if coastal(i) {
+            if adjacent(i).iter().any(|&j| terrain.map[j] == 255) {
                 g.beaches.push(i)
             }
         }
-        for i in 0..BASE.len() {
-            if BASE[i] != 255 && g.islands.0[i] == 0 {
+        for i in 0..CELLS {
+            if terrain.base[i] != 255 && g.islands.0[i] == 0 {
                 let mut todo = vec![i];
                 g.islands.0[i] = i;
                 while let Some(j) = todo.pop() {
                     for k in [j - 1, j + 1, j - CW, j + CW] {
-                        if BASE[k] != 255 && g.islands.0[k] == 0 {
+                        if terrain.base[k] != 255 && g.islands.0[k] == 0 {
                             g.islands.0[k] = i;
                             todo.push(k)
                         }
@@ -951,7 +961,7 @@ impl Game {
                 Some((path, true))
             });
         sea.or_else(|| {
-            let (c, d) = (CAPITALS[id - 1], CAPITALS[partner - 1]);
+            let (c, d) = (atlas().capitals[id - 1], atlas().capitals[partner - 1]);
             if self.islands[c] != self.islands[d] {
                 return None;
             }
@@ -960,7 +970,7 @@ impl Game {
     }
     pub fn build_road(&mut self, id: usize, path: Vec<usize>) -> bool {
         if !(2..=ROAD_LIMIT).contains(&path.len())
-            || path.iter().any(|&i| i >= MAP.len())
+            || path.iter().any(|&i| i >= TILES)
             || self.tiles[path[0]] as usize != id
             || length(&path) > 30000.
             || !path.windows(2).all(|p| road_segment(p[0], p[1]))
@@ -1092,7 +1102,7 @@ impl Game {
                     .map(|n| {
                         let (dx, dz) = ((n % 5) as f32 - 2., (n / 5) as f32 - 2.);
                         (x + dx).clamp(1., (W - 2) as f32) as usize
-                            + W * (z + dz).clamp(1., (MAP.len() / W - 2) as f32) as usize
+                            + W * (z + dz).clamp(1., (TILES / W - 2) as f32) as usize
                     })
                     .filter(|&i| water(i))
                     .min_by(|&p, &q| {
@@ -1345,10 +1355,11 @@ impl Game {
         }
     }
     pub fn snapshot(&self) -> Vec<usize> {
+        let terrain = atlas();
         self.tiles
             .iter()
             .enumerate()
-            .filter(|(i, v)| **v != MAP[*i])
+            .filter(|(i, v)| **v != terrain.map[*i])
             .map(|(i, v)| i * 16 + *v as usize)
             .collect()
     }
@@ -1372,7 +1383,7 @@ impl Game {
         runs
     }
     pub fn load_runs(&mut self, runs: &[(usize, usize)]) {
-        self.tiles.copy_from_slice(&MAP[..]);
+        self.tiles.copy_from_slice(&atlas().map[..]);
         for r in &mut self.realms {
             r.edge.clear()
         }
@@ -1468,7 +1479,7 @@ impl Game {
                 r.food -= 500
             }
             // a == 0 recalls every front; otherwise a names the target tile of one front.
-            "fort" if a < MAP.len() => {
+            "fort" if a < TILES => {
                 if self.tiles[a] as usize != id
                     || r.forts.len() >= MAX_FORTS
                     || r.gold < r.fort_price()
@@ -1479,7 +1490,7 @@ impl Game {
                 r.gold -= r.fort_price();
                 r.forts.push(a);
             }
-            "port" if a < MAP.len() => {
+            "port" if a < TILES => {
                 if self.tiles[a] as usize != id
                     || !coastal(a)
                     || r.ports.len() >= MAX_PORTS
@@ -1491,21 +1502,21 @@ impl Game {
                 r.gold -= r.port_price();
                 r.ports.push(a);
             }
-            "route" if a < MAP.len() => return self.open_route(id, a, None),
+            "route" if a < TILES => return self.open_route(id, a, None),
             "close" => {
                 let before = r.routes.len();
                 r.routes.retain(|x| x.partner != a);
                 return r.routes.len() < before;
             }
-            "warship" if a < MAP.len() => return self.launch_warship(id, a),
-            "station" if a < MAP.len() => return self.station(id, a),
+            "warship" if a < TILES => return self.launch_warship(id, a),
+            "station" if a < TILES => return self.station(id, a),
             "recall" if a == 0 => r.waves.clear(),
             "recall" => {
                 let before = r.waves.len();
                 r.waves.retain(|w| w.target != a);
                 return r.waves.len() < before;
             }
-            "attack" if a < MAP.len() && MAP[a] != 255 && (5..=95).contains(&b) => {
+            "attack" if a < TILES && atlas().map[a] != 255 && (5..=95).contains(&b) => {
                 let enemy = self.tiles[a] as usize;
                 let budget = r.free() * b as i64 / 100;
                 if enemy == id || r.protected(enemy) || budget < 10 {
@@ -1663,7 +1674,7 @@ impl Game {
             let killed = r.army.min((n as f64 * (0.75 + density)).ceil() as i64);
             r.army -= killed;
             r.pop -= killed;
-            if self.tiles[CAPITALS[e - 1]] as usize != e {
+            if self.tiles[atlas().capitals[e - 1]] as usize != e {
                 r.waves.clear();
                 r.fleets.clear();
                 r.routes.clear();
@@ -1715,7 +1726,7 @@ impl Game {
     /// Bots build a port, open trade routes and keep a small navy.
     fn harbor(&mut self, id: usize, rng: &mut impl Rng) {
         let mode = self.difficulty.min(2);
-        let home = CAPITALS[id - 1];
+        let home = atlas().capitals[id - 1];
         let r = &self.realms[id];
         if r.ports.len() < (1 + r.area as usize / 150_000).min(MAX_PORTS)
             && r.gold > r.port_price() + 300
@@ -1745,7 +1756,7 @@ impl Game {
                 })
                 .map(|p| {
                     if r.ports.is_empty() || self.realms[p].ports.is_empty() {
-                        CAPITALS[p - 1]
+                        atlas().capitals[p - 1]
                     } else {
                         self.realms[p].ports[0]
                     }
@@ -1766,7 +1777,7 @@ impl Game {
                 .map(|_| {
                     let (dx, dz) = (rng.gen_range(-50i64..=50), rng.gen_range(-50i64..=50));
                     ((p % W) as i64 + dx).clamp(1, W as i64 - 2) as usize
-                        + W * ((p / W) as i64 + dz).clamp(1, (MAP.len() / W) as i64 - 2) as usize
+                        + W * ((p / W) as i64 + dz).clamp(1, (TILES / W) as i64 - 2) as usize
                 })
                 .find(|&i| water(i));
             if let Some(station) = station {
@@ -1780,7 +1791,7 @@ impl Game {
         if r.edge.is_empty() {
             return;
         }
-        let home = CAPITALS[id - 1];
+        let home = atlas().capitals[id - 1];
         let stride = (r.edge.len() / 48).max(1);
         let skip = rng.gen_range(0..stride as u32) as usize;
         let mut best: Option<(i64, usize)> = None;
@@ -1828,7 +1839,7 @@ impl Game {
         if !(stranded && rng.gen_bool(0.5)) && !rng.gen_bool([0.015, 0.03, 0.05][mode]) {
             return;
         }
-        let home = CAPITALS[id - 1];
+        let home = atlas().capitals[id - 1];
         let mut best: Option<(i64, usize)> = None;
         for _ in 0..40 {
             let i = self.beaches[rng.gen_range(0..self.beaches.len() as u32) as usize];
@@ -1920,14 +1931,14 @@ impl Game {
                                 .map(|&i| self.tiles[i] as usize)
                                 .filter(|&id| id > 0)
                                 .min_by_key(|&j| {
-                                    let a = CAPITALS[id - 1];
-                                    let b = CAPITALS[j - 1];
+                                    let a = atlas().capitals[id - 1];
+                                    let b = atlas().capitals[j - 1];
                                     self.realms[j].army
                                         + ((a % W).abs_diff(b % W) + (a / W).abs_diff(b / W)) as i64
                                             * 12
                                 })
                             {
-                                target = CAPITALS[enemy - 1]
+                                target = atlas().capitals[enemy - 1]
                             }
                         }
                         let deploy = if !compound {
@@ -2000,7 +2011,7 @@ mod tests {
             let mut hash = std::collections::hash_map::DefaultHasher::new();
             for tick in 0..3000 {
                 if tick % 250 == 0 {
-                    g.command(1, "attack", CAPITALS[0] + 40 + tick / 25, 40);
+                    g.command(1, "attack", atlas().capitals[0] + 40 + tick / 25, 40);
                     g.command(1, "tax", tick / 100, 0);
                 }
                 g.desktop_tick(&seats);
@@ -2033,7 +2044,7 @@ mod tests {
         assert_eq!(g.realms[2].relations[1].goodwill, -3);
         for id in [1, 2] {
             g.realms[id].waves.push(Order {
-                target: CAPITALS[2],
+                target: atlas().capitals[2],
                 enemy: 3,
                 budget: 100,
                 border: vec![],
@@ -2050,22 +2061,22 @@ mod tests {
         let mut game = Game::new();
         assert!(!game.command(1, "levy", 76, 0));
         assert!(!game.command(2, "attack", usize::MAX, 50));
-        assert!(!game.command(2, "attack", CAPITALS[0], 50));
+        assert!(!game.command(2, "attack", atlas().capitals[0], 50));
         assert!(game.command(2, "build", 1, 0));
         assert_eq!(game.realms[2].gold, 650);
         assert_eq!(game.realms[1].gold, 1250);
         let initial = game.realms[1].area;
-        assert!(game.command(1, "attack", CAPITALS[0] + 40, 35));
+        assert!(game.command(1, "attack", atlas().capitals[0] + 40, 35));
         for _ in 0..20 {
             game.tick(&[true; N + 1])
         }
         assert!(game.realms[1].area > initial);
-        let mut board = MAP.to_vec();
+        let mut board = atlas().map.to_vec();
         for code in game.snapshot() {
             board[code / 16] = (code % 16) as u8
         }
         assert_eq!(board, game.tiles);
-        for (i, &capital) in CAPITALS.iter().enumerate() {
+        for (i, &capital) in atlas().capitals.iter().enumerate() {
             assert_eq!(game.tiles[capital] as usize, i + 1);
             assert_eq!(
                 game.realms[i + 1].area,
@@ -2113,7 +2124,7 @@ mod naval_tests {
     use super::*;
     /// Walk realm `id` overland to its nearest coast.
     pub(super) fn reach_coast(g: &mut Game, id: usize) {
-        let start = CAPITALS[id - 1];
+        let start = atlas().capitals[id - 1];
         let mut prev = std::collections::HashMap::new();
         prev.insert(start, start);
         let mut todo = std::collections::VecDeque::from([start]);
@@ -2137,16 +2148,19 @@ mod naval_tests {
     #[test]
     fn fleets_sail_land_and_open_a_front() {
         let mut g = Game::desktop();
-        let isle = (0..MAP.len())
-            .find(|&i| MAP[i] != 255 && g.island(i) != g.island(CAPITALS[0]))
+        let isle = (0..TILES)
+            .find(|&i| atlas().map[i] != 255 && g.island(i) != g.island(atlas().capitals[0]))
             .unwrap();
         assert!(!g.command(1, "attack", isle, 20), "no coast yet, no ships");
         reach_coast(&mut g, 1);
         // A distant rival with no shared border: reachable only by sea.
         let e = (2..=N)
-            .find(|&e| !g.by_land(1, CAPITALS[e - 1]) && g.voyage(1, CAPITALS[e - 1]).is_some())
+            .find(|&e| {
+                !g.by_land(1, atlas().capitals[e - 1])
+                    && g.voyage(1, atlas().capitals[e - 1]).is_some()
+            })
             .expect("a rival across the water");
-        let target = CAPITALS[e - 1];
+        let target = atlas().capitals[e - 1];
         g.realms[1].army = 40_000;
         g.realms[1].pop = 90_000;
         let army = g.realms[1].army;
@@ -2156,7 +2170,9 @@ mod naval_tests {
         assert_eq!(g.realms[1].army, army - f.troops);
         assert!(f.route.len() >= 2 && f.length > 0.);
         // Every waypoint but the beach is open water.
-        assert!(f.route[..f.route.len() - 1].iter().all(|&i| MAP[i] == 255));
+        assert!(f.route[..f.route.len() - 1]
+            .iter()
+            .all(|&i| atlas().map[i] == 255));
         let beach = *f.route.last().unwrap();
         assert_eq!(g.island(beach), g.island(target));
         let humans = [true; N + 1];
@@ -2203,21 +2219,19 @@ mod river_tests {
             "river tiles {} (banks {}), {:.2}% of land",
             wet,
             any,
-            100. * wet as f64 / BASE.iter().filter(|&&m| m != 255).count() as f64
+            100. * wet as f64 / atlas().base.iter().filter(|&&m| m != 255).count() as f64
         );
         assert!(wet > 1500, "rivers should be substantial");
-        for &c in CAPITALS.iter() {
+        for &c in atlas().capitals.iter() {
             assert!(r.strength[cell(c)] == 0, "no river through a capital");
         }
         // Every river channel tile touches more channel or the sea, so rivers are continuous.
-        let mouths = (0..MAP.len())
+        let mouths = (0..TILES)
             .filter(|&i| r.strength[cell(i)] >= FORD && adjacent(i).iter().any(|&j| water(j)))
             .count();
         assert!(mouths > 0, "rivers flow into the sea");
-        let ford = (0..MAP.len())
-            .find(|&i| r.strength[cell(i)] == 255)
-            .unwrap();
-        let dry = (0..MAP.len())
+        let ford = (0..TILES).find(|&i| r.strength[cell(i)] == 255).unwrap();
+        let dry = (0..TILES)
             .find(|&i| !water(i) && r.strength[cell(i)] == 0)
             .unwrap();
         assert_eq!(toll(dry, 1., &[], true), (1., 1));
@@ -2229,8 +2243,8 @@ mod river_tests {
             "the web edition has no rivers"
         );
         if let Ok(path) = std::env::var("FRONT_RIVER_MAP") {
-            let mut img = format!("P5 {} {} 255\n", W, MAP.len() / W).into_bytes();
-            img.extend((0..MAP.len()).map(|i| {
+            let mut img = format!("P5 {} {} 255\n", W, TILES / W).into_bytes();
+            img.extend((0..TILES).map(|i| {
                 if water(i) {
                     40
                 } else {
@@ -2249,14 +2263,14 @@ mod fort_tests {
         let mut g = Game::desktop();
         // Fight on dry ground so only the fort makes a difference.
         let dry = |b: usize| {
-            (0..MAP.len())
+            (0..TILES)
                 .step_by(3)
                 .all(|i| !fordable(i) || span(i, b) > 70.)
         };
-        let b = (W..MAP.len() - W)
+        let b = (W..TILES - W)
             .find(|&i| g.tiles[i] == 0 && g.tiles[i - 1] == 1 && dry(i))
             .unwrap();
-        for i in 0..MAP.len() {
+        for i in 0..TILES {
             if g.tiles[i] == 0 && span(i, b) < 45. {
                 g.claim(i, 2)
             }
@@ -2279,18 +2293,18 @@ mod fort_tests {
         let mut g = Game::desktop();
         let price = g.realms[1].fort_price();
         assert!(
-            !g.command(1, "fort", CAPITALS[1], 0),
+            !g.command(1, "fort", atlas().capitals[1], 0),
             "only on your own land"
         );
-        assert!(g.command(1, "fort", CAPITALS[0], 0));
+        assert!(g.command(1, "fort", atlas().capitals[0], 0));
         assert_eq!(g.realms[1].gold, 1250 - price);
         assert!(g.realms[1].fort_price() > price);
         assert!(
-            !g.command(1, "fort", CAPITALS[0] + 3, 0),
+            !g.command(1, "fort", atlas().capitals[0] + 3, 0),
             "too close to the first fort"
         );
-        assert!(g.realms[1].fortified(CAPITALS[0] + 20 * W));
-        assert!(!g.realms[1].fortified(CAPITALS[0] + 40 * W));
+        assert!(g.realms[1].fortified(atlas().capitals[0] + 20 * W));
+        assert!(!g.realms[1].fortified(atlas().capitals[0] + 40 * W));
 
         let humans = [true; N + 1];
         let mut results = vec![];
@@ -2344,7 +2358,7 @@ mod sea_tests {
         site
     }
     fn water_near(p: usize, reach: usize) -> usize {
-        (0..MAP.len())
+        (0..TILES)
             .filter(|&i| water(i) && span(i, p) > 6. && span(i, p) < reach as f32)
             .min_by(|&a, &b| span(a, p).total_cmp(&span(b, p)))
             .unwrap()
@@ -2379,11 +2393,11 @@ mod sea_tests {
         assert!(g.realms[1].routes[0].ships.len() >= 1);
         let _ = (gold1, gold2);
         // An overland route between two inland capitals.
-        assert!(g.command(3, "route", CAPITALS[3], 0));
+        assert!(g.command(3, "route", atlas().capitals[3], 0));
         assert!(!g.realms[3].routes[0].sea);
         // War closes the route.
         g.realms[2].waves.push(Order {
-            target: CAPITALS[0],
+            target: atlas().capitals[0],
             enemy: 1,
             budget: 100,
             border: vec![],
@@ -2433,7 +2447,7 @@ mod sea_tests {
             length: 1e9,
             at: 0.,
             troops: 2000,
-            target: CAPITALS[2],
+            target: atlas().capitals[2],
             launched: g.steps,
         });
         for _ in 0..8 {
@@ -2487,7 +2501,7 @@ mod campaign_tests {
     #[test]
     fn hand_drawn_road_delivers_and_roundtrips() {
         let mut g = Game::desktop();
-        let a = CAPITALS[0];
+        let a = atlas().capitals[0];
         let b = a + 17;
         g.claim(b, 2);
         let path = vec![a, a + 8 + W * 9, b];

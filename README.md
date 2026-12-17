@@ -12,9 +12,13 @@ Solo campaigns autosave every three campaign minutes. Use **Escape → Save camp
 
 Manual saves and autosaves share one checkpoint per desktop user or browser profile. Browser saves use local storage on this site; clearing site data removes them. Hosts can save manually, but guests cannot. Loading always starts a paused solo game, not a restored multiplayer room.
 
+## Campaign maps
+
+The 3D game starts on **Shattered Isles**. Click **Map** on the welcome screen to cycle through **Archipelago**, **Continents** and **Pangaea**. Click **Seed** to replace the number (0–4294967295), or **Random** to roll one. Use the same preset and seed to replay a layout; bot decisions can still vary. The host chooses for everyone, including late joiners. The legacy 2D edition remains on its baked map.
+
 ## Online cross-play
 
-Browser and desktop (1.8.0+) players can host and join the same rooms. On desktop use **Online & LAN multiplayer** and paste a code or invitation with Ctrl+V. Choose **Host LAN** only for desktop-only local matches.
+Browser and desktop players using the same map protocol can host and join the same rooms. Older builds cannot join; update both games if either reports a version mismatch or an older client reports a closed room. On desktop use **Online & LAN multiplayer** and paste a code or invitation with Ctrl+V. Choose **Host LAN** only for desktop-only local matches.
 
 
 1. Host: choose your campaign settings, select **Online multiplayer → Host online room**, and share the 12-digit code privately or use **Copy invite**. Invitation links fill in the code but do not connect until you confirm. You can also host an existing solo campaign.

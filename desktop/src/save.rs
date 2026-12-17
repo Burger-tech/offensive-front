@@ -22,6 +22,8 @@ struct Campaign<R, M, H> {
     steps: u64,
     #[serde(default)]
     seed: u64,
+    #[serde(default)]
+    map: MapChoice,
     difficulty: usize,
     eras: bool,
     winner: usize,
@@ -47,6 +49,7 @@ fn encode(
     let save = Campaign {
         steps: g.steps,
         seed: g.seed,
+        map: atlas().choice,
         difficulty: g.difficulty,
         eras: g.eras,
         winner: g.winner,
@@ -82,6 +85,16 @@ fn encode(
 }
 
 fn decode(data: &str) -> Result<Loaded, &'static str> {
+    let previous = atlas().choice;
+    let result = decode_on_map(data);
+    if result.is_err() {
+        select_map(previous);
+    }
+    result
+}
+
+/// Selects the save's map before validating tiles against it.
+fn decode_on_map(data: &str) -> Result<Loaded, &'static str> {
     if data.len() > LIMIT {
         return Err(CORRUPT);
     }
@@ -94,6 +107,8 @@ fn decode(data: &str) -> Result<Loaded, &'static str> {
         return Err(CORRUPT);
     }
     let mut s: Loaded = serde_json::from_str(json).map_err(|_| CORRUPT)?;
+    select_map(s.map);
+    let terrain = atlas();
     net::validate(
         &s.realms,
         &s.market,
@@ -114,7 +129,7 @@ fn decode(data: &str) -> Result<Loaded, &'static str> {
             .beacons
             .iter()
             .flatten()
-            .any(|&(i, _)| i >= MAP.len())
+            .any(|&(i, _)| i >= TILES)
         || s.market.history.len() > 40
     {
         return Err(CORRUPT);
@@ -123,16 +138,16 @@ fn decode(data: &str) -> Result<Loaded, &'static str> {
     let mut end = 0;
     // load_runs starts with MAP: no initially owned land may be omitted.
     for &(code, n) in &s.runs {
-        if MAP[end..code / 16].iter().any(|&v| v != 0 && v != 255) {
+        if terrain.map[end..code / 16].iter().any(|&v| v != 0 && v != 255) {
             return Err(CORRUPT);
         }
         areas[code % 16] += n as i64;
         end = code / 16 + n;
     }
-    if MAP[end..].iter().any(|&v| v != 0 && v != 255) {
+    if terrain.map[end..].iter().any(|&v| v != 0 && v != 255) {
         return Err(CORRUPT);
     }
-    let land = |i: usize| i < MAP.len() && MAP[i] != 255;
+    let land = |i: usize| i < TILES && terrain.map[i] != 255;
     let resource = |n: i64| (0..=1_000_000_000_000).contains(&n);
     for ((r, p), area) in s.realms.iter_mut().zip(s.progress.drain(..)).zip(areas) {
         if r.area != area
@@ -153,8 +168,8 @@ fn decode(data: &str) -> Result<Loaded, &'static str> {
             })
             || r.routes.iter().any(|t| {
                 t.partner == 0
-                    || t.from >= MAP.len()
-                    || t.to >= MAP.len()
+                    || t.from >= TILES
+                    || t.to >= TILES
                     || t.opened > s.steps
                     || !t.length.is_finite()
             })
@@ -222,6 +237,7 @@ impl App {
     }
 
     pub fn load_campaign(mut self) -> Self {
+        let previous = atlas().choice;
         self.load_requested = false;
         if self.client.is_some() || self.host.is_some() {
             return self;
@@ -235,6 +251,11 @@ impl App {
         };
         // Validate before replacing the current match. Reuse its 130 MB tile
         // buffer and immutable geography, particularly important on WebAssembly.
+        if s.map != previous {
+            // Map-derived geography is built when a Game is created.
+            self.game.tiles = Vec::new();
+            self.game = Game::desktop();
+        }
         s.restore(&mut self.game);
         let mut next = App::with_game(self.game);
         next.full = self.full;
@@ -374,7 +395,7 @@ mod tests {
         assert!(decode(&data[..data.len() - 1]).is_err());
         assert!(decode(&data.replace(VERSION, "OffensiveFront/99")).is_err());
         // Even with a matching checksum, out-of-range indices must not reach load_runs or the simulation.
-        game.realms[1].ports.push(MAP.len());
+        game.realms[1].ports.push(TILES);
         assert!(decode(&encode(&game, &market, 1, &[], 0, 0).unwrap()).is_err());
         game.realms[1].ports.clear();
         game.tiles[0] = 1;

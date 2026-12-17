@@ -4,6 +4,10 @@ Run OffensiveFront.exe on Windows 10/11 x64 or ./offensive-front on x86-64 Linux
 
 ## First match
 
+On the welcome screen, click **Map** to cycle from the original **Shattered Isles** to **Archipelago** (separate home islands), **Continents** (two groups of seven), or **Pangaea** (one connected mainland). Click **Seed** to replace the number with decimal digits (0 through 4294967295; empty means zero), or choose **Random**. Start a campaign or host as usual. The campaign menu shows the preset and seed. The animated title backdrop stays on the original map until launch.
+
+Each generated layout has fourteen equally sized starting territories. Rivers, shores, terrain and island navigation are rebuilt locally on the same 14,400 × 9,000 grid (10 × 10 tiles per terrain cell). The seed fixes the layout, not the simulation. LAN and online guests receive the host's map automatically; use matching builds. Protocol 2 rejects pre-map builds before assigning control. Old binaries can only display their generic disconnect error; the updated side reports a version mismatch.
+
 Choose Relaxed, Standard or Veteran on the welcome screen. The selected difficulty controls bot decision timing, expansion and attacks. The host chooses it for everyone. Start campaign opens the 14,400 × 9,000 map paused. Click neutral land to expand or press Space to run the clock. After 60 minutes of campaign time, win by holding 55% of land or all rival capitals. At 120 minutes the largest realm wins, with population breaking land ties. Your realm can fall earlier. Protect your own castle.
 
 - 1, 2, 3, 4 open Conquer, Build, Economy and Trade. Construction adds a visible model near the capital. Click a neighboring realm to attack. Click other frontiers to open more fronts, up to six at once. Click a shore you cannot reach by land to send a fleet.
@@ -37,7 +41,7 @@ During a match, press Escape and choose **Accessibility**. Click the palette to 
 
 ## Grand campaigns and experimental eras
 
-The islands retain their familiar outline but now have 100 times the territory: 129,600,000 tiles, of which 62,546,900 are land. Each tile can be captured separately. The first 2,500 tiles form the productive core; frontier farmland contributes at 1/30 of the core rate to housing, harvests and growth. Click near a capital dot on the minimap to snap to it. Scroll out for the strategic atlas. Lighting changes with the moving sun on terrain, waves and buildings.
+On Shattered Isles the islands retain their familiar outline but now have 100 times the territory: 129,600,000 tiles, of which 62,546,900 are land. Each tile can be captured separately. The first 2,500 tiles form the productive core; frontier farmland contributes at 1/30 of the core rate to housing, harvests and growth. Click near a capital dot on the minimap to snap to it. Scroll out for the strategic atlas. Lighting changes with the moving sun on terrain, waves and buildings.
 
 Enable Experimental eras on the welcome screen before starting. All realms share the same clock and retain earlier discoveries. In multiplayer the host chooses.
 

@@ -44,7 +44,7 @@ fn taking_all_capitals_eliminates_rivals_before_victory_unlocks() {
     let initial: i64 = g.realms.iter().map(|r| r.area).sum();
     for enemy in 2..=N {
         // Place an attacker next to the capital and resolve the final assault.
-        let capital = CAPITALS[enemy - 1];
+        let capital = atlas().capitals[enemy - 1];
         g.claim(capital - 1, 1);
         assert!(g.command(1, "attack", capital, 25));
         g.advance(1, true);
@@ -150,10 +150,10 @@ fn railways_only_speed_land_and_mechanization_boosts_fronts() {
 
 #[test]
 fn fort_boundary_and_ford_penalties_stack() {
-    let c = CAPITALS[0];
+    let c = atlas().capitals[0];
     assert_eq!(toll(c, 10., &[c + 28 * W], true), (25., 2));
     assert_eq!(toll(c, 10., &[c + 29 * W], true), (10., 1));
-    let ford = (0..MAP.len()).find(|&i| fordable(i)).unwrap();
+    let ford = (0..TILES).find(|&i| fordable(i)).unwrap();
     assert_eq!(toll(ford, 10., &[], true), (16., 2));
     assert_eq!(toll(ford, 10., &[ford], true), (40., 3));
 }
@@ -162,12 +162,12 @@ fn fort_boundary_and_ford_penalties_stack() {
 fn six_distinct_fronts_allow_reinforcement_but_not_a_seventh() {
     let mut g = Game::desktop();
     for enemy in 2..=8 {
-        let c = CAPITALS[enemy - 1];
+        let c = atlas().capitals[enemy - 1];
         g.claim(c - 1, 1);
         assert_eq!(g.command(1, "attack", c, 10), enemy <= 7);
     }
     let before = g.realms[1].waves[0].budget;
-    assert!(g.command(1, "attack", CAPITALS[1], 10));
+    assert!(g.command(1, "attack", atlas().capitals[1], 10));
     assert!(g.realms[1].waves[0].budget > before);
     assert_eq!(g.realms[1].waves.len(), 6);
 }
@@ -176,7 +176,7 @@ fn six_distinct_fronts_allow_reinforcement_but_not_a_seventh() {
 fn fourth_transport_is_rejected_without_spending_troops() {
     let mut g = Game::desktop();
     super::naval_tests::reach_coast(&mut g, 1);
-    let target = CAPITALS
+    let target = atlas().capitals
         .iter()
         .copied()
         .skip(1)
@@ -205,7 +205,7 @@ fn invalid_tiles_and_unaffordable_builds_are_rejected() {
     for key in [
         "attack", "fort", "port", "route", "warship", "station", "build", "recall", "close",
     ] {
-        for tile in [MAP.len(), usize::MAX] {
+        for tile in [TILES, usize::MAX] {
             assert!(!g.command(1, key, tile, 50), "{key}");
         }
     }
@@ -215,7 +215,7 @@ fn invalid_tiles_and_unaffordable_builds_are_rejected() {
     for k in 0..4 {
         assert!(!g.command(1, "build", k, 0));
     }
-    assert!(!g.command(1, "fort", CAPITALS[0], 0));
+    assert!(!g.command(1, "fort", atlas().capitals[0], 0));
     assert_eq!(g.realms[1].build, before);
     assert_eq!(g.realms[1].gold, 299);
 }
@@ -234,7 +234,7 @@ fn human_only_replay_matches_snapshots() {
     fn run() -> Vec<usize> {
         let mut g = Game::desktop();
         assert!(g.command(1, "build", 3, 0));
-        assert!(g.command(1, "attack", CAPITALS[0] + 40, 35));
+        assert!(g.command(1, "attack", atlas().capitals[0] + 40, 35));
         for _ in 0..20 {
             g.desktop_tick(&HUMANS);
         }
@@ -315,7 +315,7 @@ fn losing_either_port_closes_both_trade_directions() {
 fn guns_prioritize_warships_then_transports_then_merchants() {
     let mut g = Game::desktop();
     // Park all three targets in range, with the lowest-priority target closest.
-    let p = (W..MAP.len())
+    let p = (W..TILES)
         .find(|&i| i % W + 30 < W && water(i) && water(i + 30))
         .unwrap();
     let guard = |i| Warship {
@@ -334,7 +334,7 @@ fn guns_prioritize_warships_then_transports_then_merchants() {
         length: 0.,
         at: 0.,
         troops: 800,
-        target: CAPITALS[0],
+        target: atlas().capitals[0],
         launched: 0,
     });
     enemy.routes.push(Route {
@@ -352,7 +352,7 @@ fn guns_prioritize_warships_then_transports_then_merchants() {
     // Keep war active even after the transport leaves.
     enemy.waves.push(Order {
         enemy: 1,
-        target: CAPITALS[0],
+        target: atlas().capitals[0],
         budget: 100,
         border: vec![],
         age: 0,

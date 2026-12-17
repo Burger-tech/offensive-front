@@ -316,7 +316,7 @@ impl<'a> Ui<'a> {
                     c
                 };
                 match mode {
-                    Place::Fort if MAP[i] != 255 => {
+                    Place::Fort if atlas().map[i] != 255 => {
                         let ok = a.game.tiles[i] as usize == a.id
                             && me.gold >= me.fort_price()
                             && me.forts.len() < MAX_FORTS
@@ -326,7 +326,7 @@ impl<'a> Ui<'a> {
                                 .any(|&f| coord(f).distance(coord(i)) < FORT_SPACING);
                         ring(coord(i), tint(ok), 3.);
                     }
-                    Place::Warship if MAP[i] == 255 => {
+                    Place::Warship if atlas().map[i] == 255 => {
                         let ok = !me.ports.is_empty() && me.gold >= me.warship_price();
                         let c = coord(i);
                         let pts: Vec<_> = (0..=40)
@@ -339,7 +339,7 @@ impl<'a> Ui<'a> {
                             draw_line(pair[0].x, pair[0].y, pair[1].x, pair[1].y, 2.5, tint(ok));
                         }
                     }
-                    Place::Port if MAP[i] != 255 => {
+                    Place::Port if atlas().map[i] != 255 => {
                         let ok = a.game.tiles[i] as usize == a.id && coastal(i);
                         if let Some(p) = project(coord(i) + Vec3::Y * (a.ground[i] + 1.)) {
                             draw_circle_lines(p.x, p.y, 16., 3., tint(ok));
@@ -528,13 +528,14 @@ impl<'a> Ui<'a> {
                 project(l.at + Vec3::Y * 3. + right * l.radius).map_or(0., |q| q.distance(p));
             let you = !watching && id == a.id;
             // Keep close-up labels above the battlements, not across the roofs.
-            let capital = coord(CAPITALS[id - 1]);
+            let capital = coord(atlas().capitals[id - 1]);
             let near_keep = a.view.1 < 520. && l.at.distance(capital) < 65.;
             let size = if near_keep {
                 if a.view.1 < 115. && you {
                     continue;
                 }
-                let Some(top) = project(capital + Vec3::Y * (a.ground[CAPITALS[id - 1]] + 31.))
+                let Some(top) =
+                    project(capital + Vec3::Y * (a.ground[atlas().capitals[id - 1]] + 31.))
                 else {
                     continue;
                 };
@@ -669,7 +670,7 @@ impl<'a> Ui<'a> {
         }) {
             if let Some((title, lines, accent)) = self.special_card(a, i) {
                 self.card(font, &title, &lines, accent);
-            } else if MAP[i] != 255 {
+            } else if atlas().map[i] != 255 {
                 let owner = a.game.tiles[i] as usize;
                 let me = &a.game.realms[a.id];
                 let commit = me.free() * a.force as i64 / 100;
@@ -702,7 +703,7 @@ impl<'a> Ui<'a> {
                 let wet = (-2i32..=2).any(|dz| {
                     (-2i32..=2).any(|dx| {
                         let j = i as i32 + dx + dz * W as i32;
-                        j >= 0 && (j as usize) < MAP.len() && fordable(j as usize)
+                        j >= 0 && (j as usize) < TILES && fordable(j as usize)
                     })
                 });
                 let ford = wet.then(|| {
@@ -1040,7 +1041,7 @@ impl<'a> Ui<'a> {
                 ..Default::default()
             },
         );
-        let dot = coord(CAPITALS[a.id - 1]);
+        let dot = coord(atlas().capitals[a.id - 1]);
         draw_circle_lines(
             mx + 5. + dot.x * 214. / W as f32,
             my + 5. + dot.z * 133. / H as f32,
@@ -1050,7 +1051,7 @@ impl<'a> Ui<'a> {
         );
         for (id, r) in a.game.realms.iter().enumerate().skip(1) {
             if r.area > 0 {
-                let c = coord(CAPITALS[id - 1]);
+                let c = coord(atlas().capitals[id - 1]);
                 let x = mx + 5. + c.x * 214. / W as f32;
                 let y = my + 5. + c.z * 133. / H as f32;
                 draw_circle(x, y, 3., BLACK);
@@ -1089,7 +1090,7 @@ impl<'a> Ui<'a> {
         // The color and name identify the sender even in a crowded campaign.
         for (id, beacon) in a.market.beacons.iter().enumerate().skip(1) {
             let Some((i, expiry)) = *beacon else { continue };
-            if i >= MAP.len() || expiry <= a.game.steps {
+            if i >= TILES || expiry <= a.game.steps {
                 continue;
             }
             let at = coord(i);
@@ -1117,7 +1118,8 @@ impl<'a> Ui<'a> {
                 (self.mouse.y - my - 5.) / 133. * H as f32,
             );
             // Capitals are smaller than a minimap pixel at campaign scale.
-            if let Some(c) = CAPITALS
+            if let Some(c) = atlas()
+                .capitals
                 .iter()
                 .map(|&i| coord(i))
                 .min_by(|p, q| p.distance(a.focus).total_cmp(&q.distance(a.focus)))
@@ -1149,10 +1151,10 @@ impl<'a> Ui<'a> {
         }
         if a.panel == 0 && !watching {
             let r = &a.game.realms[a.id];
-            let msg = if a.paused && a.client.is_some() {
-                "Paused by host".into()
-            } else if get_time() < a.until {
+            let msg = if get_time() < a.until {
                 a.notice.clone()
+            } else if a.paused && a.client.is_some() {
+                "Paused by host".into()
             } else if a.paused {
                 format!(
                     "Select land to advance    /    {} to play",
@@ -1622,7 +1624,7 @@ impl<'a> Ui<'a> {
             self.summary(a, x, y);
         } else if a.panel == 3 {
             self.text(
-                "THE SHATTERED ISLES   /   CAMPAIGN",
+                &format!("{}   /   CAMPAIGN", atlas().choice.label()),
                 x + 32.,
                 y + 93.,
                 17.,
@@ -1749,8 +1751,13 @@ impl<'a> Ui<'a> {
                         a.host.as_ref().unwrap().address
                     ));
                 }
+                let map_label = atlas().choice.label();
                 self.text(
-                    "AI holds unclaimed seats. Host controls the clock.",
+                    if get_time() < a.until && a.notice == crate::net::MISMATCH {
+                        &a.notice
+                    } else {
+                        &map_label
+                    },
                     x + 32.,
                     y + 128.,
                     16.,
@@ -1906,8 +1913,8 @@ impl Ui<'_> {
                 Color::new(0.02, 0.06, 0.095, 0.65 * (1. - k).powi(2)),
             )
         }
-        box_at(x, y, 469., 522.);
-        draw_rectangle(x, y, 469., 3., GOLD);
+        box_at(x, y - 72., 469., 594.);
+        draw_rectangle(x, y - 72., 469., 3., GOLD);
         let left = x + 34.;
         #[cfg(not(target_arch = "wasm32"))]
         if let Some((files, page)) = &mut a.library {
@@ -1943,9 +1950,53 @@ impl Ui<'_> {
             }
             return;
         }
-        self.seal(9, left + 10., y + 44., 44.);
-        self.text("THE SHATTERED ISLES", left + 36., y + 50., 16., FAINT);
-        engraved(font, "Offensive Front", left, y + 109., 36., GOLD);
+        self.seal(9, left + 10., y - 21., 44.);
+        engraved(font, "Offensive Front", left + 42., y - 10., 32., GOLD);
+        if self.button(
+            &format!("Map: {}   →", a.choice().name()),
+            left,
+            y + 6.,
+            401.,
+            false,
+        ) {
+            a.preset = (a.preset + 1) % 4;
+            a.editing_seed = false;
+        }
+        if a.preset == 0 {
+            self.center(
+                "Click the map name to cycle presets",
+                left + 200.,
+                y + 89.,
+                16.,
+                FAINT,
+            );
+        } else {
+            let seed = if a.editing_seed {
+                format!("Seed: {}_", a.seed)
+            } else {
+                format!("Seed: {}", a.seed.parse::<u32>().unwrap_or(0))
+            };
+            if self.button(&seed, left, y + 57., 265., a.editing_seed) {
+                a.editing_seed = true;
+                a.seed.clear();
+            } else if self.click {
+                a.editing_seed = false;
+            }
+            if self.button("Random", left + 273., y + 57., 128., false) {
+                a.seed = ::rand::random::<u32>().to_string();
+            }
+        }
+        if a.editing_seed && is_key_pressed(KeyCode::Backspace) {
+            a.seed.pop();
+        }
+        while let Some(ch) = get_char_pressed() {
+            if a.editing_seed && ch.is_ascii_digit() && a.seed.len() < 10 {
+                a.seed.push(ch);
+                if a.seed.parse::<u32>().is_err() {
+                    a.seed.pop();
+                }
+            }
+        }
         self.text(
             "14 nations   /   129,600,000 tiles   /   60 min minimum",
             left,
@@ -2016,6 +2067,7 @@ impl Ui<'_> {
             a.tutorial
                 .start(if alternate { !first } else { first }, a.force);
             a.welcome = false;
+            a.start_campaign();
             a.panel = 0;
         }
         if self.button(
@@ -2586,7 +2638,7 @@ impl Ui<'_> {
         match a.placing {
             Some(Place::Fort) => {
                 let price = me.fort_price();
-                let problem = if MAP[i] == 255 || owner != a.id {
+                let problem = if atlas().map[i] == 255 || owner != a.id {
                     Some("Forts stand on your own land")
                 } else if spaced(&me.forts, FORT_SPACING) {
                     Some("Too close to another of your forts")
@@ -2614,7 +2666,7 @@ impl Ui<'_> {
             }
             Some(Place::Port) => {
                 let price = me.port_price();
-                let problem = if MAP[i] == 255 {
+                let problem = if atlas().map[i] == 255 {
                     Some("Click your coastline, not the sea")
                 } else if owner != a.id {
                     Some("Ports stand on your own coast")
@@ -2646,7 +2698,7 @@ impl Ui<'_> {
             }
             Some(Place::Warship) => {
                 let price = me.warship_price();
-                let problem = if MAP[i] != 255 {
+                let problem = if atlas().map[i] != 255 {
                     Some("Warships hold station on open water")
                 } else if me.ports.is_empty() {
                     Some("Build a port first")
@@ -2704,7 +2756,7 @@ impl Ui<'_> {
                 ))
             }
             Some(Place::Route) => {
-                if owner == 0 || owner == a.id || MAP[i] == 255 {
+                if owner == 0 || owner == a.id || atlas().map[i] == 255 {
                     return Some((
                         "Open a trade route".into(),
                         vec![
@@ -2752,7 +2804,7 @@ impl Ui<'_> {
                 v.push(verdict(problem, "Click to open"));
                 Some((format!("Trade with {}", NAMES[owner]), v, team(owner)))
             }
-            None if MAP[i] == 255 && !me.warships.is_empty() => Some((
+            None if atlas().map[i] == 255 && !me.warships.is_empty() => Some((
                 "Open sea".into(),
                 vec![(
                     format!(
@@ -2771,9 +2823,9 @@ impl Ui<'_> {
         let win = a.game.winner;
         self.text(
             &if win == a.id && !a.spectating() {
-                "Your banner flies over the Shattered Isles".to_string()
+                format!("Your banner flies over {}", atlas().choice.name())
             } else {
-                format!("{} conquered the islands", NAMES[win])
+                format!("{} conquered {}", NAMES[win], atlas().choice.name())
             },
             x + 32.,
             y + 93.,

@@ -25,19 +25,29 @@ fn wire() -> (
 
 fn decode(bytes: Vec<u8>) -> Result<State, ()> {
     let (wire, incoming, _outgoing) = wire();
+    // Skip the greeting: start the client where a full or delta snapshot is expected.
+    let fresh = serde_json::from_slice::<serde_json::Value>(&bytes)
+        .ok()
+        .and_then(|v| v.get("fresh")?.as_bool())
+        .unwrap_or(true);
+    let stage = if fresh {
+        Stage::Initial
+    } else {
+        Stage::Playing(atlas().choice)
+    };
     incoming.send(bytes).unwrap();
-    Client(wire).receive()?.ok_or(())
+    Client(wire, std::cell::Cell::new(stage))
+        .receive()
+        .map_err(|_| ())?
+        .ok_or(())
 }
 
 fn publish(g: &Game, fresh: bool) -> Vec<u8> {
     let (wire, _incoming, mut outgoing) = wire();
-    let mut host = Host {
-        listener: None,
-        online: None,
-        guests: (0..=N).map(|_| None).collect(),
-        address: String::new(),
-    };
+    let mut host = Host::default();
     host.guests[2] = Some(Guest {
+        sent_replay: false,
+        verifier: None,
         wire,
         fresh,
         rejected: false,
@@ -53,7 +63,7 @@ fn publish(g: &Game, fresh: bool) -> Vec<u8> {
 fn full_and_delta_snapshots_round_trip() {
     let mut g = Game::desktop();
     g.eras = true;
-    assert!(g.command(1, "attack", CAPITALS[0] + 40, 35));
+    assert!(g.command(1, "attack", atlas().capitals[0] + 40, 35));
     g.desktop_tick(&[true; N + 1]);
     assert!(!g.delta.is_empty());
     for fresh in [true, false] {
@@ -96,7 +106,7 @@ fn random_bytes_and_truncated_snapshots_are_rejected() {
 fn invalid_indices_lengths_and_runs_are_rejected() {
     let valid: serde_json::Value =
         serde_json::from_slice(&publish(&Game::desktop(), true)).unwrap();
-    let code = CAPITALS[0] * 16 + 1;
+    let code = atlas().capitals[0] * 16 + 1;
     for (field, value) in [
         ("/seat", json!(1)),
         ("/seat", json!(N + 1)),
@@ -105,15 +115,15 @@ fn invalid_indices_lengths_and_runs_are_rejected() {
         ("/difficulty", json!(3)),
         ("/humans", json!([])),
         ("/realms", json!([])),
-        ("/tiles", json!([MAP.len() * 16 + 1])),
+        ("/tiles", json!([TILES * 16 + 1])),
         ("/runs", json!(null)),
         ("/runs", json!([[code, 0]])),
         ("/runs", json!([[code, usize::MAX]])),
         ("/runs", json!([[code, 1], [code, 1]])),
         ("/runs", json!([[code - 1, 1]])),
         ("/runs", json!([[usize::MAX, 1]])),
-        ("/realms/1/ports", json!([MAP.len()])),
-        ("/realms/1/ports", json!(vec![CAPITALS[0]; 201])),
+        ("/realms/1/ports", json!([TILES])),
+        ("/realms/1/ports", json!(vec![atlas().capitals[0]; 201])),
         ("/realms/1/forts", json!([usize::MAX])),
     ] {
         let mut invalid = valid.clone();

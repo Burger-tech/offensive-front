@@ -113,7 +113,7 @@ pub(super) fn populate(
     full: bool,
     sources: &mut ambience::Sources,
 ) {
-    let center = coord(CAPITALS[id - 1]);
+    let center = coord(atlas().capitals[id - 1]);
     let ground = |x, z| surface(heights, center + vec3(x, 0., z));
     let occupied: Vec<_> = build
         .iter()
@@ -123,7 +123,7 @@ pub(super) fn populate(
         })
         .collect();
     let clear = |p: Vec3, r: f32| {
-        BASE[cell(tile(p))] != 255
+        atlas().base[cell(tile(p))] != 255
             && occupied
                 .iter()
                 .all(|q| q.distance_squared(p.with_y(0.)) > r * r)
@@ -173,7 +173,7 @@ pub(super) fn populate(
         {
             continue;
         }
-        if MAP[tile(p)] != id as u8 {
+        if atlas().map[tile(p)] != id as u8 {
             continue;
         }
         lots.push(p);

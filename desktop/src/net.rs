@@ -13,11 +13,19 @@ use std::{
     time::Duration,
 };
 pub const PORT: u16 = 5175;
+// A separate greeting prevents a pre-map client from parsing a delta against
+// the baked board. Keep PeerJS discovery compatible so we can explain failure.
+const HELLO: &[u8] =
+    br#"{"protocol":2,"ifUnsupported":"Version mismatch. Update both games and rejoin."}"#;
+pub const MISMATCH: &str = "Version mismatch. Update both games and rejoin.";
+const INVALID: &str = "Invalid campaign data from host";
+
 #[derive(Serialize, Deserialize)]
 pub struct OrderMsg(pub String, pub usize, pub usize);
 #[derive(Deserialize)]
 pub struct State {
     pub replay: Option<crate::replay::Replay>,
+    pub map: MapChoice,
     pub market: Exchange,
     pub difficulty: usize,
     pub eras: bool,
@@ -191,7 +199,7 @@ pub struct Host {
     #[cfg(not(target_arch = "wasm32"))]
     online: Option<online::Session>,
     guests: [Option<Guest>; N + 1],
-    pending: Vec<(Wire, f64)>,
+    pending: Vec<(Wire, f64, Option<Verifier>)>,
     holds: [Option<(Verifier, f64)>; N + 1],
     pub address: String,
 }
@@ -213,7 +221,8 @@ impl Host {
             ..Self::default()
         })
     }
-    pub fn poll(&mut self, g: &mut Game, human: &mut [bool], market: &mut Exchange) {
+    pub fn poll(&mut self, g: &mut Game, human: &mut [bool], market: &mut Exchange) -> bool {
+        let mut mismatch = false;
         #[cfg(not(target_arch = "wasm32"))]
         let incoming = if let Some(room) = &self.online {
             room.incoming.try_recv().ok()
@@ -227,8 +236,9 @@ impl Host {
         let incoming = Wire::accept();
         let time = now();
         if let Some(wire) = incoming {
-            if self.pending.len() < N {
-                self.pending.push((wire, time));
+            // v2 greeting: the guest answers with its identity token, then HELLO.
+            if self.pending.len() < N && wire.send(HELLO.to_vec()) {
+                self.pending.push((wire, time, None));
             }
         }
         for i in 1..=N {
@@ -248,30 +258,50 @@ impl Host {
                 }
             }
         }
-        // Ordered channels: the first packet identifies new clients. Old clients
-        // may wait for a snapshot before sending anything (or send an order first).
+        // A guest is seated only after it echoes HELLO. Its optional identity
+        // token arrives first because it is sent on connect.
         let mut index = 0;
         while index < self.pending.len() {
-            let (wire, start) = &self.pending[index];
-            let first = match wire.receive() {
-                Ok(packet) => Some(packet),
-                Err(mpsc::TryRecvError::Empty) if time - start < 2. => {
-                    index += 1;
-                    continue;
+            let (wire, start, verifier) = &mut self.pending[index];
+            let mut hello = false;
+            let mut drop = false;
+            loop {
+                match wire.receive() {
+                    Ok(packet) if packet == HELLO => {
+                        hello = true;
+                        break;
+                    }
+                    Ok(packet) => match serde_json::from_slice::<Token>(&packet) {
+                        Ok(t) if verifier.is_none() => {
+                            *verifier = Some(Verifier::from(Sha256::digest(t)))
+                        }
+                        _ => {
+                            mismatch = true;
+                            drop = true;
+                            break;
+                        }
+                    },
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(_) => {
+                        drop = true;
+                        break;
+                    }
                 }
-                Err(mpsc::TryRecvError::Empty) => None,
-                Err(_) => {
-                    self.pending.remove(index);
-                    continue;
-                }
-            };
-            let (wire, _) = self.pending.remove(index);
-            let verifier = first
-                .as_deref()
-                .and_then(|p| serde_json::from_slice::<Token>(p).ok())
-                .map(|t| Verifier::from(Sha256::digest(t)));
-            // A reload can beat the old channel's close notification. Replace it
-            // atomically so queued orders cannot control two seats.
+            }
+            if !hello && !drop && time - *start > 10. {
+                // Older clients never answer the greeting.
+                mismatch = true;
+                drop = true;
+            }
+            if drop {
+                self.pending.remove(index);
+                continue;
+            }
+            if !hello {
+                index += 1;
+                continue;
+            }
+            let (wire, _, verifier) = self.pending.remove(index);
             let returning = verifier.and_then(|v| {
                 (1..=N).find(|&i| {
                     self.holds[i].is_some_and(|(key, _)| key == v)
@@ -289,7 +319,7 @@ impl Host {
                 })
             });
             if let Some(i) = seat {
-                let mut peer = Guest {
+                let peer = Guest {
                     sent_replay: false,
                     wire,
                     verifier,
@@ -298,12 +328,10 @@ impl Host {
                 };
                 human[i] = true;
                 self.holds[i] = None;
-                if let (None, Some(packet)) = (verifier, first) {
-                    peer.command(&packet, i, g, human, market);
-                }
                 self.guests[i] = Some(peer);
             }
         }
+        mismatch
     }
     fn disconnect(&mut self, i: usize, human: &mut [bool], time: f64) {
         self.holds[i] = self.guests[i]
@@ -361,6 +389,7 @@ impl Host {
                 struct Snapshot<'a> {
                     replay: Option<&'a crate::replay::Replay>,
                     recovery: Option<&'a Recovery>,
+                    map: MapChoice,
                     market: &'a Exchange,
                     difficulty: usize,
                     eras: bool,
@@ -387,6 +416,7 @@ impl Host {
                         .as_ref()
                         .filter(|(seat, _)| *seat == i)
                         .map(|(_, r)| r),
+                    map: atlas().choice,
                     market,
                     difficulty: g.difficulty,
                     eras: g.eras,
@@ -411,6 +441,13 @@ impl Host {
         }
     }
 }
+#[derive(Default, Clone, Copy, PartialEq)]
+enum Stage {
+    #[default]
+    Greeting,
+    Initial,
+    Playing(MapChoice),
+}
 impl Guest {
     fn command(
         &mut self,
@@ -427,7 +464,7 @@ impl Guest {
         }
     }
 }
-pub struct Client(Wire);
+pub struct Client(Wire, std::cell::Cell<Stage>);
 impl Client {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn connect(addr: SocketAddr) -> io::Result<Self> {
@@ -447,22 +484,60 @@ impl Client {
         if !wire.send(serde_json::to_vec(&identity).unwrap()) {
             return Err(io::ErrorKind::NotConnected.into());
         }
-        Ok(Self(wire))
+        Ok(Self(wire, Default::default()))
     }
     pub fn order(&self, key: &str, a: usize, b: usize) {
+        if self.1.get() == Stage::Greeting {
+            return;
+        }
         self.0
             .send(serde_json::to_vec(&OrderMsg(key.into(), a, b)).unwrap());
     }
-    pub fn receive(&self) -> Result<Option<State>, ()> {
+    pub fn receive(&self) -> Result<Option<State>, &'static str> {
         match self.0.receive() {
             Ok(bytes) => {
-                let s: State = serde_json::from_slice(&bytes).map_err(|_| ())?;
+                if self.1.get() == Stage::Greeting {
+                    if bytes != HELLO {
+                        return Err(MISMATCH);
+                    }
+                    self.0.send(HELLO.to_vec());
+                    self.1.set(Stage::Initial);
+                    return Ok(None);
+                }
+                let s: State = serde_json::from_slice(&bytes).map_err(|_| INVALID)?;
+                match self.1.get() {
+                    Stage::Initial if s.fresh && s.runs.is_some() => {
+                        select_map(s.map);
+                        self.1.set(Stage::Playing(s.map));
+                    }
+                    Stage::Playing(map) if !s.fresh && map == s.map => (),
+                    _ => return Err(INVALID),
+                }
+                let terrain = atlas();
+                if let Some(runs) = &s.runs {
+                    let mut end = 0;
+                    for &(code, n) in runs {
+                        let start = code / 16;
+                        if start < end
+                            || start >= TILES
+                            || n == 0
+                            || n > TILES - start
+                            || !(1..=N).contains(&(code % 16))
+                            || terrain.map[start..start + n].contains(&255)
+                        {
+                            return Err(INVALID);
+                        }
+                        end = start + n;
+                    }
+                }
                 if (s.fresh && s.runs.is_none())
                     || !(1..=N).contains(&s.seat)
                     || s.humans.len() != N + 1
-                    || s.tiles.iter().any(|&n| n / 16 >= MAP.len() || n % 16 > N)
+                    || s.tiles
+                        .iter()
+                        .any(|&n| n / 16 >= TILES || n % 16 > N || terrain.map[n / 16] == 255)
                 {
-                    return Err(());
+                    return Err(INVALID);
                 }
                 validate(
                     &s.realms,
@@ -472,11 +547,12 @@ impl Client {
                     s.difficulty,
                     s.winner,
                     s.steps,
-                )?;
+                )
+                .map_err(|_| INVALID)?;
                 Ok(Some(s))
             }
             Err(mpsc::TryRecvError::Empty) => Ok(None),
-            _ => Err(()),
+            _ => Err("Room unavailable, disconnected or full"),
         }
     }
 }
@@ -490,16 +566,17 @@ pub(crate) fn validate(
     winner: usize,
     steps: u64,
 ) -> Result<(), ()> {
+    let terrain = atlas();
     if let Some(runs) = runs {
         let mut end = 0;
         for &(code, n) in runs {
             let start = code / 16;
             if start < end
-                || start >= MAP.len()
+                || start >= TILES
                 || n == 0
-                || n > MAP.len() - start
+                || n > TILES - start
                 || !(1..=N).contains(&(code % 16))
-                || MAP[start..start + n].contains(&255)
+                || terrain.map[start..start + n].contains(&255)
             {
                 return Err(());
             }
@@ -516,13 +593,13 @@ pub(crate) fn validate(
         || winner > N
         || realms.iter().any(|r| {
             r.waves.len() > MAX_FRONTS
-                || r.waves.iter().any(|o| o.target >= MAP.len() || o.enemy > N)
+                || r.waves.iter().any(|o| o.target >= TILES || o.enemy > N)
                 || r.fleets.len() > MAX_FLEETS
                 || r.fleets.iter().any(|f| {
-                    f.target >= MAP.len()
+                    f.target >= TILES
                         || f.route.is_empty()
                         || f.route.len() > 4096
-                        || f.route.iter().any(|&i| i >= MAP.len())
+                        || f.route.iter().any(|&i| i >= TILES)
                         || !f.length.is_finite()
                         || !f.at.is_finite()
                 })
@@ -530,11 +607,11 @@ pub(crate) fn validate(
                 || r.ports.len() > 200
                 || r.warships.len() > MAX_WARSHIPS * 2
                 || r.routes.len() > 64
-                || r.forts.iter().chain(&r.ports).any(|&i| i >= MAP.len())
+                || r.forts.iter().chain(&r.ports).any(|&i| i >= TILES)
                 || r.warships.iter().any(|w| {
                     w.route.is_empty()
                         || w.route.len() > 4096
-                        || w.route.iter().chain(&w.aim).any(|&i| i >= MAP.len())
+                        || w.route.iter().chain(&w.aim).any(|&i| i >= TILES)
                         || !w.at.is_finite()
                         || !w.length.is_finite()
                 })
@@ -543,7 +620,7 @@ pub(crate) fn validate(
                         || t.path.len() < 2
                         || t.path.len() > 4096
                         || t.ships.len() > 256
-                        || t.path.iter().any(|&i| i >= MAP.len())
+                        || t.path.iter().any(|&i| i >= TILES)
                         || t.ships.iter().any(|d| !d.is_finite())
                 })
         })
@@ -683,7 +760,28 @@ mod tests {
         assert!(promoted.guests[2].is_none());
     }
     #[test]
+    fn incompatible_server_is_reported_before_play() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let client = Client::connect(listener.local_addr().unwrap()).unwrap();
+        let mut legacy = listener.accept().unwrap().0;
+        let data = br#"{"fresh":true,"seat":2}"#;
+        legacy
+            .write_all(&(data.len() as u32).to_be_bytes())
+            .unwrap();
+        legacy.write_all(data).unwrap();
+        for _ in 0..100 {
+            if let Err(message) = client.receive() {
+                assert_eq!(message, MISMATCH);
+                return;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        panic!("missing version error");
+    }
+    #[test]
     fn two_clients() {
+        let choice = MapChoice::Continents(12345);
+        select_map(choice);
         let mut g = Game::new();
         let mut market = Exchange::default();
         let mut h = Host::bind(0).unwrap();
@@ -698,11 +796,21 @@ mod tests {
         poll_until(&mut h, &mut g, &mut who, |h| h.guests[2].is_some());
         let b = Client::connect_with(addr, [42; 16]).unwrap();
         h.poll(&mut g, &mut who, &mut market);
+        for _ in 0..100 {
+            c.receive().unwrap();
+            b.receive().unwrap();
+            h.poll(&mut g, &mut who, &mut market);
+            if who[2] && who[3] {
+                break;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(who[2] && who[3]);
         c.order("build", 0, 0);
         c.order("chat:  Need\n gold!\u{202e}", 3, 0);
         c.order("chat:spam", 0, 0);
         b.order(&format!("chat:{}", "x".repeat(100)), 0, 0);
-        b.order("attack", CAPITALS[2] + 40, 40);
+        b.order("attack", atlas().capitals[2] + 40, 40);
         for _ in 0..100 {
             h.poll(&mut g, &mut who, &mut market);
             if market.chat.len() >= 2 && !g.realms[3].waves.is_empty() && g.realms[2].build[0] == 2
@@ -719,13 +827,13 @@ mod tests {
         for _ in 0..60 {
             g.desktop_tick(&who)
         }
-        g.realms[5].forts.push(CAPITALS[4]);
-        g.realms[5].ports.push(CAPITALS[4] + 1);
+        g.realms[5].forts.push(atlas().capitals[4]);
+        g.realms[5].ports.push(atlas().capitals[4] + 1);
         g.realms[5].routes.push(Route {
             partner: 6,
-            from: CAPITALS[4],
-            to: CAPITALS[5],
-            path: vec![CAPITALS[4], CAPITALS[5]],
+            from: atlas().capitals[4],
+            to: atlas().capitals[5],
+            path: vec![atlas().capitals[4], atlas().capitals[5]],
             length: 100.,
             sea: false,
             road: false,
@@ -734,11 +842,11 @@ mod tests {
             opened: 0,
         });
         g.realms[5].fleets.push(Fleet {
-            route: vec![0, 1, CAPITALS[4]],
+            route: vec![0, 1, atlas().capitals[4]],
             length: 2.,
             at: 0.5,
             troops: 300,
-            target: CAPITALS[4],
+            target: atlas().capitals[4],
             launched: 60,
         });
         h.publish(&g, &mut who, 3, false, &market);
@@ -749,6 +857,7 @@ mod tests {
                     client.receive().unwrap()
                 })
                 .unwrap();
+            assert_eq!(msg.map, choice);
             assert_eq!(msg.seat, seat);
             assert_eq!(msg.market.chat.len(), 2);
             let from = |id| {
@@ -764,7 +873,7 @@ mod tests {
             assert_eq!(msg.realms[2].build[0], 2);
             assert_eq!(msg.realms[5].fleets[0].troops, 300);
             assert_eq!(msg.realms[5].routes[0].ships, vec![3.]);
-            assert_eq!(msg.realms[5].forts, vec![CAPITALS[4]]);
+            assert_eq!(msg.realms[5].forts, vec![atlas().capitals[4]]);
             assert!(msg.market.history.is_empty() || msg.market.price > 0);
             assert!(msg.tiles.is_empty());
             assert_eq!(msg.runs.as_deref(), Some(g.runs().as_slice()));

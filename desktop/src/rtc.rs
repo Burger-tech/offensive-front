@@ -83,6 +83,6 @@ impl Client {
         if unsafe { room_start(code.parse().unwrap()) } <= 0. {
             return Err(io::ErrorKind::NotConnected.into());
         }
-        Ok(Self(Wire(1)))
+        Ok(Self(Wire(1), Default::default()))
     }
 }
