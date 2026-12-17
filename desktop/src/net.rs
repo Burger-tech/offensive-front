@@ -59,7 +59,7 @@ fn valid_diplomacy(realms: &[Realm], now: u64) -> bool {
                             && m.grace_until == 0
                             && m.nap_until > now
                             && m.nap_until - now <= NAP))
-                    && m.grace_until <= now.saturating_add(GRACE)
+                    && m.grace_until <= now.saturating_add(crate::game::GRACE)
                     && m.betrayed_until <= now.saturating_add(DISTRUST)
                     && m.demand_after <= now.saturating_add(NAP)
             })
