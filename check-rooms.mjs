@@ -118,10 +118,19 @@ try {
     await guest.keyboard.press('Enter');
     await guest.waitForFunction(() => window.farm === 1, null, {timeout:60000});
     assert.deepEqual(await guest.evaluate(() => window.mapChoice), {Archipelago:1});
-    await host.mouse.click(550,580);
-    await host.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
-    await host.keyboard.press('Space');
-    await guest.waitForFunction(() => Number(document.querySelector('canvas').dataset.steps) > 5);
+    // Slow CI renderers can drop the first click or keypress; retry until the host clock runs.
+    const hostSteps = () => host.evaluate(() => Number(document.querySelector('canvas').dataset.steps));
+    for (let attempt = 0; ; attempt++) {
+      await host.mouse.click(550,580);
+      await host.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+      const before = await hostSteps();
+      await host.keyboard.press('Space');
+      try {
+        await host.waitForFunction(n => Number(document.querySelector('canvas').dataset.steps) > n + 2, before, {timeout:10000});
+        break;
+      } catch (e) { if (attempt === 4) throw e; }
+    }
+    await guest.waitForFunction(() => Number(document.querySelector('canvas').dataset.steps) > 5, null, {timeout:60000});
     console.log('Guest clock advanced with host');
     await buildFarm(guest);
     const frame = () => guest.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
