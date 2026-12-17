@@ -1,9 +1,10 @@
 [package]
 name="offensive-front-3d"
-version="1.8.0"
+version="1.9.0"
 edition="2021"
 [dependencies]
 macroquad="0.4"
+image = {version="0.24",default-features=false,features=["jpeg"]}
 rand="0.8"
 serde={version="1",features=["derive"]}
 serde_json="1"

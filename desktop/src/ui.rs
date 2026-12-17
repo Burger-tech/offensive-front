@@ -1,5 +1,8 @@
 use crate::{game::*, world::*, App, Place};
 use macroquad::prelude::*;
+#[path = "regalia.rs"]
+mod regalia;
+use regalia::plate;
 pub const GOLD: Color = Color::new(1., 0.822, 0.488, 1.);
 const FAINT: Color = Color::new(0.69, 0.776, 0.82, 1.);
 fn engraved(font: &Font, s: &str, x: f32, y: f32, size: f32, color: Color) {
@@ -9,18 +12,15 @@ fn engraved(font: &Font, s: &str, x: f32, y: f32, size: f32, color: Color) {
         y,
         TextParams {
             font: Some(font),
-            font_size: (size * 2.) as u16,
-            font_scale: 0.5,
+            font_size: 40,
+            font_scale: size / 40.,
             color,
             ..Default::default()
         },
     );
 }
 pub fn box_at(x: f32, y: f32, w: f32, h: f32) {
-    draw_rectangle(x + 1., y + 4., w, h, Color::new(0., 0.04, 0.08, 0.29));
-    draw_rectangle(x, y, w, h, Color::new(0.037, 0.085, 0.128, 0.955));
-    draw_rectangle_lines(x, y, w, h, 2., rgb(0x49616b));
-    draw_line(x + 1., y + 1., x + w - 1., y + 1., 1., rgb(0x819298))
+    regalia::frame(x, y, w, h);
 }
 fn crest(x: f32, y: f32, c: Color) {
     let p = vec2(x, y);
@@ -39,6 +39,7 @@ fn crest(x: f32, y: f32, c: Color) {
     )
 }
 pub struct Ui<'a> {
+    regalia: &'a Texture2D,
     body: &'a Font,
     title: &'a Font,
     pub mouse: Vec2,
@@ -49,7 +50,7 @@ pub struct Ui<'a> {
 }
 impl<'a> Ui<'a> {
     fn width_of(&self, s: &str, size: f32) -> f32 {
-        measure_text(s, Some(self.body), (size * 2.) as u16, 0.5).width
+        measure_text(s, Some(self.body), 40, size / 40.).width
     }
     fn text(&self, s: &str, x: f32, y: f32, size: f32, c: Color) {
         engraved(self.body, s, x, y, size, c)
@@ -57,7 +58,7 @@ impl<'a> Ui<'a> {
     fn center(&self, s: &str, x: f32, y: f32, size: f32, c: Color) {
         self.text(s, x - self.width_of(s, size) / 2., y, size, c)
     }
-    pub fn new(body: &'a Font, title: &'a Font) -> Self {
+    pub fn new(body: &'a Font, title: &'a Font, regalia: &'a Texture2D) -> Self {
         let s = (screen_width() / 1280.)
             .min(screen_height() / 760.)
             .min(1.5);
@@ -67,6 +68,7 @@ impl<'a> Ui<'a> {
         camera.zoom.y *= -1.;
         set_camera(&camera);
         Self {
+            regalia,
             body,
             title,
             mouse: Vec2::from(mouse_position()) / s,
@@ -83,25 +85,46 @@ impl<'a> Ui<'a> {
     }
     fn button(&mut self, s: &str, x: f32, y: f32, w: f32, selected: bool) -> bool {
         let hover = self.area(x, y, w, 38.);
-        draw_rectangle(
-            x,
-            y,
-            w,
-            38.,
+        let rim = if selected {
+            rgb(0xffe29e)
+        } else if hover {
+            GOLD
+        } else {
+            rgb(0x697c83)
+        };
+        let fill = if selected {
+            rgb(0xe9ba67)
+        } else if hover {
+            rgb(0x365e71)
+        } else {
+            rgb(0x1d3d52)
+        };
+        plate(x, y + 2., w, 38., 6., rgb(0x091b2d));
+        plate(x, y, w, 38., 6., rim);
+        plate(x + 1., y + 1., w - 2., 36., 5., fill);
+        draw_line(
+            x + 6.,
+            y + 2.,
+            x + w - 6.,
+            y + 2.,
+            1.,
             if selected {
-                rgb(0xe7b96b)
-            } else if hover {
-                rgb(0x355467)
+                rgb(0xffefb5)
             } else {
-                rgb(0x1d3444)
+                rgb(0x456679)
             },
         );
+        if selected && w >= 120. {
+            for cx in [x + 10., x + w - 10.] {
+                draw_poly(cx, y + 19., 4, 3., 0., rgb(0x8c6029));
+            }
+        }
         let ink = if selected { rgb(0x162637) } else { WHITE };
         if w > 400. || w == 88. {
             {
                 let f = self.title;
                 let sz = if w > 400. { 18. } else { 13. };
-                let tw = measure_text(s, Some(f), (sz * 2.) as u16, 0.5).width;
+                let tw = measure_text(s, Some(f), 40, sz / 40.).width;
                 engraved(f, s, x + (w - tw) / 2., y + 25., sz, ink)
             }
         } else {
@@ -116,14 +139,33 @@ impl<'a> Ui<'a> {
         let k = (n - lo) as f32 / (hi - lo) as f32;
         draw_rectangle(x, y - 2., w, 4., rgb(0x3a5362));
         draw_rectangle(x, y - 2., w * k, 4., GOLD);
-        draw_circle(x + w * k, y, 6., GOLD);
+        draw_poly(x + w * k, y, 4, 9., 0., rgb(0x273242));
+        draw_poly(x + w * k, y, 4, 7., 0., GOLD);
+        draw_poly(x + w * k, y, 4, 3., 0., rgb(0x815128));
         if self.area(x - 5., y - 13., w + 10., 26.) && is_mouse_button_down(MouseButton::Left) {
             return lo
                 + (((self.mouse.x - x) / w).clamp(0., 1.) * (hi - lo) as f32).round() as usize;
         }
         n
     }
-    pub fn performance(&self, fps: f64, fast: bool) {
+    pub fn performance(&self, fps: f64, fast: bool, trace: bool, near: bool) {
+        if !cfg!(target_arch = "wasm32") {
+            box_at(self.w - 219., 120., 204., 29.);
+            let state = if fast || !trace {
+                "Off"
+            } else if near {
+                "On"
+            } else {
+                "Distant view"
+            };
+            self.center(
+                &format!("F4: Ray tracing • {state}"),
+                self.w - 117.,
+                140.,
+                15.,
+                GOLD,
+            );
+        }
         box_at(self.w - 219., 88., 204., 29.);
         self.center(
             &format!(
@@ -463,14 +505,29 @@ impl<'a> Ui<'a> {
         for id in order {
             let Some(l) = a.labels[id] else { continue };
             let r = &a.game.realms[id];
-            let Some(p) = project(l.at + Vec3::Y * 3.) else {
+            let Some(mut p) = project(l.at + Vec3::Y * 3.) else {
                 continue;
             };
             let right = mat.inverse().transform_vector3(Vec3::X).normalize_or_zero();
             let span =
                 project(l.at + Vec3::Y * 3. + right * l.radius).map_or(0., |q| q.distance(p));
             let you = id == a.id;
-            let size = (span * 0.32).clamp(if you { 13. } else { 10. }, 34.);
+            // Keep close-up labels above the battlements, not across the roofs.
+            let capital = coord(CAPITALS[id - 1]);
+            let near_keep = a.view.1 < 520. && l.at.distance(capital) < 65.;
+            let size = if near_keep {
+                if a.view.1 < 115. && you {
+                    continue;
+                }
+                let Some(top) = project(capital + Vec3::Y * (a.ground[CAPITALS[id - 1]] + 31.))
+                else {
+                    continue;
+                };
+                p = top - Vec2::Y * 29.;
+                18.
+            } else {
+                (span * 0.32).clamp(if you { 13. } else { 10. }, 34.)
+            };
             if span < 9. && !you {
                 continue;
             }
@@ -478,9 +535,13 @@ impl<'a> Ui<'a> {
                 continue;
             }
             let allied = a.game.realms[a.id].allied(id);
-            let name = if you { "YOU" } else { NAMES[id] };
+            if a.view.1 < 1150. && !pause_menu {
+                self.banner(id, p, r.army, you, allied, a.human[id], &mut placed);
+                continue;
+            }
+            let name = NAMES[id];
             let ink = if you || allied { GOLD } else { WHITE };
-            let tw = measure_text(name, Some(font), (size * 2.) as u16, 0.5).width;
+            let tw = measure_text(name, Some(font), 40, size / 40.).width;
             let rect = Rect::new(p.x - tw / 2. - 4., p.y - size, tw + 8., size * 1.75 + 6.);
             if placed.iter().any(|q| q.overlaps(&rect)) {
                 continue;
@@ -693,7 +754,7 @@ impl<'a> Ui<'a> {
         let width = self.width_of(&status, 15.) + 26.;
         box_at(14., 87., width, 27.);
         self.text(&status, 27., 106., 15., GOLD);
-        crest(46., 47., GOLD);
+        self.seal(9, 46., 47., 51.);
         draw_text_ex(
             "OFFENSIVE",
             71.,
@@ -720,13 +781,15 @@ impl<'a> Ui<'a> {
         {
             let x = 253. + i as f32 * step;
             draw_line(x - 14., 28., x - 14., 66., 1., rgb(0x3c5665));
-            self.text(name, x, 39., 14., *c);
+            self.seal(i, x + 16., 47., 39.);
+            let x = x + 40.;
+            self.text(name, x, 41., 12., *c);
             let value = if *n >= 100000 {
                 format!("{:.1}k", *n as f32 / 1000.)
             } else {
                 n.to_string()
             };
-            self.text(&value, x, 65., 24., WHITE);
+            self.text(&value, x, 64., 21., WHITE);
         }
         self.text("DAY", w - 429., 39., 14., FAINT);
         self.text(
@@ -776,10 +839,9 @@ impl<'a> Ui<'a> {
             } else {
                 s
             };
-            if self.button(name, px, y + 13., 88., tab == a.panel) {
+            if self.command(i, name, px, y, tab == a.panel) {
                 a.panel = if a.panel == tab { 0 } else { tab }
             }
-            self.center(&format!("0{}", i + 1), px + 44., y + 72., 14., FAINT);
         }
         let tx = x + 403.;
         self.text("ATTACK FORCE", tx, y + 27., 13., FAINT);
@@ -855,8 +917,8 @@ impl<'a> Ui<'a> {
         }
         box_at(14., y, 242., 88.);
         let share = a.game.realms[a.id].area as f32 * 100. / a.game.total as f32;
-        crest(40., y + 28., team(a.id));
-        engraved(font, NAMES[a.id], 62., y + 35., 24., WHITE);
+        self.seal(4, 42., y + 30., 39.);
+        engraved(font, NAMES[a.id], 68., y + 36., 22., GOLD);
         self.text(
             &format!("{:.1}%  /  55%  CONTROL", share),
             31.,
@@ -1418,6 +1480,7 @@ impl<'a> Ui<'a> {
                 "1–4   Orders, build, economy, trade",
                 "Space     Pause      /      Tab     Change speed",
                 "Escape  Menu   /   F11  Fullscreen   /   M  Music",
+                "X  Grid   /   F2  Quality   /   F6  Photo   /   F7  Light",
             ]
             .iter()
             .enumerate()
@@ -1448,7 +1511,7 @@ impl Ui<'_> {
         box_at(x, y, 469., 522.);
         draw_rectangle(x, y, 469., 3., GOLD);
         let left = x + 34.;
-        crest(left + 10., y + 44., GOLD);
+        self.seal(9, left + 10., y + 44., 44.);
         self.text("THE SHATTERED ISLES", left + 36., y + 50., 16., FAINT);
         engraved(font, "Offensive Front", left, y + 109., 36., GOLD);
         self.text(
@@ -1947,16 +2010,26 @@ impl Ui<'_> {
 impl Ui<'_> {
     fn card(&mut self, font: &Font, title: &str, lines: &[(String, Color)], accent: Color) {
         let (w, h) = (self.w, self.h);
-        let cw = lines
-            .iter()
-            .map(|l| self.width_of(&l.0, 14.))
-            .fold(measure_text(title, Some(font), 36, 0.5).width, f32::max)
-            + 28.;
+        let cw = lines.iter().map(|l| self.width_of(&l.0, 14.)).fold(
+            measure_text(title, Some(font), 40, 18. / 40.).width,
+            f32::max,
+        ) + 28.;
         let ch = 38. + lines.len() as f32 * 20.;
-        let cx = (self.mouse.x + 18.).min(w - cw - 8.);
-        let cy = (self.mouse.y + 20.).min(h - ch - 120.);
+        // Keep the city itself visible when the camera is centered over it.
+        let center =
+            (self.mouse.x - w * 0.5).abs() < w * 0.18 && (self.mouse.y - h * 0.5).abs() < h * 0.2;
+        let cx = if center {
+            w - cw - 16.
+        } else {
+            (self.mouse.x + 18.).min(w - cw - 8.)
+        };
+        let cy = if center {
+            h - 173. - ch
+        } else {
+            (self.mouse.y + 20.).min(h - ch - 120.)
+        };
         box_at(cx, cy, cw, ch);
-        draw_rectangle(cx, cy, 3., ch, accent);
+        draw_rectangle(cx + 6., cy + 10., 2., ch - 20., accent);
         engraved(font, title, cx + 14., cy + 25., 18., WHITE);
         for (k, (line, c)) in lines.iter().enumerate() {
             self.text(line, cx + 14., cy + 46. + k as f32 * 20., 14., *c);

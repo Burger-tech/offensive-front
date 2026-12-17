@@ -55,7 +55,7 @@
       canvas.dataset.steps = steps;
     }
   });
-  if (!window.WebAssembly || !canvas.getContext('webgl')) return fail();
+  if (!window.WebAssembly || !canvas.getContext('webgl', { alpha: false, antialias: new URLSearchParams(location.search).has('msaa') })) return fail();
   // The bundled loader logs but swallows fetch and instantiation errors.
   setTimeout(() => { if (!ready) fail(); }, 60000);
   load('game.wasm');

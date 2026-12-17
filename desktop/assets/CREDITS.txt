@@ -1,0 +1,14 @@
+Scanned material atlas and panoramic sky, adapted from Poly Haven (CC0 1.0).
+https://polyhaven.com/license
+
+Atlas rows 1–2: diffuse. Rows 3–4: matching OpenGL normal maps.
+https://polyhaven.com/a/grass_ground
+https://polyhaven.com/a/aerial_grass_rock
+https://polyhaven.com/a/rock_ground
+https://polyhaven.com/a/grassy_cobblestone
+https://polyhaven.com/a/medieval_wall_02
+https://polyhaven.com/a/roof_slates_02
+https://polyhaven.com/a/medieval_wood
+https://polyhaven.com/a/aerial_beach_02
+
+Sky: https://polyhaven.com/a/kloofendal_48d_partly_cloudy_puresky

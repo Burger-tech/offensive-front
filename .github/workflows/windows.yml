@@ -31,7 +31,7 @@ jobs:
           $folder = "OffensiveFront-$env:GITHUB_REF_NAME-Windows-x64"
           New-Item -ItemType Directory -Path $folder
           Copy-Item desktop/target/x86_64-pc-windows-msvc/release/offensive-front-3d.exe "$folder/OffensiveFront.exe"
-          Copy-Item desktop/README.md,desktop/FONT-LICENSE $folder
+          Copy-Item desktop/README.md,desktop/FONT-LICENSE,desktop/assets/CREDITS.txt $folder
           Compress-Archive -Path $folder -DestinationPath "$folder.zip"
           $hash = (Get-FileHash "$folder.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  $folder.zip" | Set-Content SHA256SUMS -Encoding ascii

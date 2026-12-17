@@ -129,9 +129,25 @@ fn mini(g: &Game) -> Vec<u8> {
     let mut pixels = Vec::with_capacity(240 * 150 * 4);
     for z in 0..150 {
         for x in 0..240 {
-            let id = g.tiles[z * (H / 150) * W + x * (W / 240)];
-            let c = if id == 255 {
-                rgb(0x174056)
+            let tile = z * (H / 150) * W + x * (W / 240);
+            let id = g.tiles[tile];
+            let c = if id == 255 || id == 0 {
+                // Shade the strategic chart by coast, not just ownership.
+                let sea = id == 255;
+                let coast = [
+                    tile.saturating_sub(40),
+                    tile + 40,
+                    tile.saturating_sub(W * 40),
+                    tile + W * 40,
+                ]
+                .iter()
+                .any(|&i| (g.tiles[i] == 255) != sea);
+                match (sea, coast) {
+                    (true, true) => rgb(0x33778b),
+                    (true, false) => rgb(0x153c58),
+                    (false, true) => rgb(0xf0d79a),
+                    _ => rgb(0xb1b480),
+                }
             } else {
                 team(id as usize)
             };
@@ -168,8 +184,8 @@ impl App {
             until: 0.,
             focus: coord(CAPITALS[0]),
             yaw: 0.,
-            tilt: 0.96,
-            distance: 400.,
+            tilt: 0.72,
+            distance: 235.,
             full: false,
             quit: false,
             ground: Heights::default(),
@@ -182,7 +198,7 @@ impl App {
             areas: vec![],
             threats: 0,
             pacts: 0,
-            view: (coord(CAPITALS[0]), 400., 0., 0.96),
+            view: (coord(CAPITALS[0]), 235., 0., 0.72),
             history: vec![],
             peak_army: 0,
             taken: 0,
@@ -726,9 +742,9 @@ impl App {
     }
     fn home(&mut self) {
         self.focus = coord(CAPITALS[self.id - 1]);
-        self.distance = 470.;
+        self.distance = 235.;
         self.yaw = 0.;
-        self.tilt = 0.96
+        self.tilt = 0.72
     }
     fn network(&mut self) {
         if self.host.as_ref().is_some_and(|h| h.status() < 0) {
@@ -844,9 +860,9 @@ impl App {
         if self.panel == 7 {
             self.yaw += dt * 0.038;
             let angle = Quat::from_rotation_y(self.yaw - 0.63);
-            let focus = coord(CAPITALS[0]) - angle * Vec3::X * 34.;
+            let focus = coord(CAPITALS[0]) + Vec3::Y * 12. - angle * Vec3::X * 16.;
             return Camera3D {
-                position: focus + angle * vec3(0., 106., 170.),
+                position: focus + angle * vec3(0., 16., 69.),
                 target: focus,
                 up: Vec3::Y,
                 fovy: 0.65,
@@ -861,7 +877,7 @@ impl App {
             }
             let axis = |a, b| is_key_down(a) as i32 as f32 - is_key_down(b) as i32 as f32;
             self.yaw += axis(KeyCode::E, KeyCode::Q) * dt * 1.35;
-            self.tilt = (self.tilt + axis(KeyCode::T, KeyCode::G) * dt).clamp(0.46, 1.52);
+            self.tilt = (self.tilt + axis(KeyCode::T, KeyCode::G) * dt).clamp(0.04, 1.52);
             let wheel = mouse_wheel().1.clamp(-2., 2.);
             if is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift) {
                 if wheel != 0. {
@@ -869,7 +885,7 @@ impl App {
                         (self.force as i32 + wheel.signum() as i32 * 5).clamp(5, 95) as usize
                 }
             } else {
-                let next = (self.distance * (-wheel * 0.14).exp()).clamp(95., 21000.);
+                let next = (self.distance * (-wheel * 0.14).exp()).clamp(26., 21000.);
                 // Zoom toward the point under the cursor, like a map app.
                 if let Some(i) = self.hover.filter(|_| wheel != 0.) {
                     let p = coord(i);
@@ -913,8 +929,9 @@ impl App {
                 let d = prev - m;
                 if d.length() > 3. || self.moved {
                     self.moved = true;
-                    self.focus += rot * vec3(d.x, 0., d.y / self.tilt.sin()) * self.distance * 0.66
-                        / screen_height();
+                    self.focus +=
+                        rot * vec3(d.x, 0., d.y / self.tilt.sin().max(0.34)) * self.distance * 0.66
+                            / screen_height();
                     self.drag = Some(m)
                 }
                 if !is_mouse_button_down(MouseButton::Left)
@@ -971,9 +988,13 @@ impl App {
         *d += (self.distance - *d) * k;
         *y += (self.yaw - *y) * k;
         *t += (self.tilt - *t) * k;
-        let (f, d, y, t) = self.view;
+        let (mut f, d, y, t) = self.view;
+        let close = ((160. - d) / 100.).clamp(0., 1.);
+        f.y += close * (self.ground[tile(f)] + 6.);
+        let mut position = f + Quat::from_rotation_y(y) * vec3(0., t.sin(), t.cos()) * d;
+        position.y = position.y.max(self.ground[tile(position)] + 8.);
         Camera3D {
-            position: f + Quat::from_rotation_y(y) * vec3(0., t.sin(), t.cos()) * d,
+            position,
             target: f,
             up: Vec3::Y,
             fovy: 0.64,
@@ -1063,19 +1084,22 @@ async fn main() {
         }
     }
     a.game.eras = std::env::var("FRONT_ERAS").is_ok();
+    let regalia = Texture2D::from_file_with_format(
+        include_bytes!("../assets/regalia.png"),
+        Some(ImageFormat::Png),
+    );
+    regalia.set_filter(FilterMode::Linear);
     let font = load_ttf_font_from_bytes(include_bytes!("title.ttf")).unwrap();
     let body = load_ttf_font_from_bytes(include_bytes!("hud.ttf")).unwrap();
-    // Grow the glyph atlases before drawing. Resizing mid-frame invalidates
-    // WebGL texture handles already queued for the HUD.
-    #[cfg(target_arch = "wasm32")]
-    {
-        let chars = Font::latin_character_list();
-        for size in [28, 30, 32, 34, 36, 38, 40, 42, 44, 46] {
-            body.populate_font_cache(&chars, size);
-        }
-        for size in [32, 36, 46, 62, 72] {
-            font.populate_font_cache(&chars, size);
-        }
+    // A single raster size avoids reallocating an atlas while zooming.
+    let chars: Vec<_> = (32u8..=126)
+        .map(char::from)
+        .chain("•×↗→…–−".chars())
+        .collect();
+    body.populate_font_cache(&chars, 40);
+    font.populate_font_cache(&chars, 40);
+    for size in [46, 62, 72] {
+        font.populate_font_cache(&chars, size);
     }
     let capture = std::env::var("FRONT_CAPTURE").ok();
     // Test hook: fast-forward a bot-only match so mid-game visuals can be captured.
@@ -1168,10 +1192,62 @@ async fn main() {
                 a.yaw = dx.atan2(dz) + 2.4;
             }
         }
+        // Photo fixture: a loaded cog anchored off a gently sloping beach.
+        if capture.is_some() && std::env::var("FRONT_LOOK").as_deref() == Ok("cog") {
+            if let Some(&(p, _, _)) = world
+                .outcrops
+                .iter()
+                .filter(|(p, inward, _)| {
+                    let mid = tile(*p + Vec3::Z * 21.);
+                    inward.z < 0. && (mid - 15..=mid + 15).all(|i| MAP[i] == 255)
+                })
+                .nth(20)
+            {
+                let mid = tile(p + Vec3::Z * 21.);
+                a.game.realms[1].routes.push(Route {
+                    partner: 2,
+                    from: mid - 15,
+                    to: mid + 15,
+                    path: vec![mid - 15, mid + 15],
+                    length: 30.,
+                    sea: true,
+                    road: false,
+                    ships: vec![15.],
+                    earned: 0,
+                    opened: 0,
+                });
+                a.focus = coord(mid);
+                a.yaw = 0.72;
+            }
+        }
         // Test hook: frame a front, a sea battle, a port or a merchant.
         if let Ok(look) = std::env::var("FRONT_LOOK") {
             let g = &a.game;
             let spot = match look.as_str() {
+                "outcrop" => world
+                    .outcrops
+                    .iter()
+                    .filter(|(_, inward, _)| inward.z < 0.)
+                    .nth(20)
+                    .map(|(p, _, _)| {
+                        a.yaw = 0.48;
+                        p.with_y(0.)
+                    }),
+                "farm" | "town" | "market" => {
+                    let kind = match look.as_str() {
+                        "farm" => 0,
+                        "town" => 1,
+                        _ => 2,
+                    };
+                    a.yaw = if kind == 1 { 2.6 } else { 0.32 };
+                    Some(building_pos(a.id, kind, 0))
+                }
+                "capital" => Some(coord(CAPITALS[0])),
+                "shore" => (0..BASE.len())
+                    .filter(|&i| BASE[i] != 255 && BASE[i + CW] == 255)
+                    .map(center)
+                    .min_by_key(|&i| coord(i).distance_squared(coord(CAPITALS[0])) as usize)
+                    .map(coord),
                 "front" => g
                     .realms
                     .iter()
@@ -1228,6 +1304,12 @@ async fn main() {
         {
             a.game.realms[a.id].gold += gold;
         }
+        if let Ok(v) = std::env::var("FRONT_TILT") {
+            a.tilt = v.parse().unwrap_or(a.tilt);
+        }
+        if let Ok(v) = std::env::var("FRONT_YAW") {
+            a.yaw = v.parse().unwrap_or(a.yaw);
+        }
         a.view = (a.focus, a.distance, a.yaw, a.tilt);
     }
     let shot: i32 = std::env::var("FRONT_FRAME")
@@ -1257,7 +1339,16 @@ async fn main() {
         texture: None,
     };
     let (mut frames, mut since, mut fps, mut slow) = (0u32, get_time(), 0., 0);
-    let (mut show_fps, mut auto) = (false, true);
+    world.grid = std::env::var("FRONT_GRID").is_ok();
+    world.lighting = std::env::var("FRONT_LIGHT")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    let mut photo = std::env::var("FRONT_PHOTO").is_ok();
+    if std::env::var("FRONT_NO_RT").is_ok() {
+        world.trace = false;
+    }
+    let (mut show_fps, mut auto) = (false, capture.is_none());
     loop {
         let dt = get_frame_time().min(0.2);
         frames += 1;
@@ -1275,6 +1366,39 @@ async fn main() {
             auto = false;
             world.fast = !world.fast;
             show_fps = true;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if is_key_pressed(KeyCode::F4) {
+            auto = false;
+            world.trace = world.fast || !world.trace;
+            world.fast = false;
+            show_fps = true;
+        }
+        if is_key_pressed(KeyCode::F6) && a.panel == 0 {
+            photo = !photo;
+        }
+        if a.panel != 0 {
+            photo = false;
+        }
+        if a.panel < 3 && is_key_pressed(KeyCode::X) {
+            world.grid = !world.grid;
+            a.say(if world.grid {
+                "Survey grid • 24 tiles between centers"
+            } else {
+                "Survey grid hidden"
+            });
+        }
+        if is_key_pressed(KeyCode::F7) {
+            world.lighting = (world.lighting + 1) % 5;
+            a.say(
+                [
+                    "Moving sun",
+                    "Golden hour",
+                    "High noon",
+                    "Sunset",
+                    "Blue hour",
+                ][world.lighting],
+            );
         }
         if is_key_pressed(KeyCode::F3) {
             show_fps = !show_fps;
@@ -1318,7 +1442,7 @@ async fn main() {
                 a.market.prune(&a.game, &a.human);
                 h.publish(&a.game, &mut a.human, a.speed, a.paused, &a.market)
             }
-            world.update(&a.game, a.view.0);
+            world.update(&a.game, a.view.0, a.view.1);
             a.labels = world.labels.clone();
             a.chronicle();
             a.march();
@@ -1373,8 +1497,9 @@ async fn main() {
         .to_vec();
         clear_background(rgb(0x9fc4dc));
         set_default_camera();
-        draw_mesh(&sky);
+        world.draw_sky(&camera, &mut sky, get_time() as f32);
         set_camera(&camera);
+        world.photo = photo || a.panel == 7;
         world.draw(
             get_time() as f32,
             &a.game,
@@ -1398,10 +1523,19 @@ async fn main() {
                 ..Default::default()
             },
         );
-        let mut ui = ui::Ui::new(&body, &font);
-        ui.hud(&mut a, &font, camera.matrix());
-        if show_fps {
-            ui.performance(fps, world.fast);
+        let mut ui = ui::Ui::new(&body, &font, &regalia);
+        if photo {
+            ui.used = true;
+        } else {
+            ui.hud(&mut a, &font, camera.matrix());
+        }
+        if show_fps && !photo {
+            ui.performance(
+                fps,
+                world.fast,
+                world.trace,
+                camera.target.distance(camera.position) < 680.,
+            );
         }
         if a.panel == 0
             && a.placing == Some(Place::Road)

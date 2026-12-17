@@ -1,4 +1,4 @@
-# Offensive Front 3D 1.8.0
+# Offensive Front 3D 1.9.0
 
 Run OffensiveFront.exe on Windows 10/11 x64 or ./offensive-front on x86-64 Linux. The Linux build needs glibc 2.34 or newer, X11 or XWayland, and OpenGL. Unpack the archive before launching.
 
@@ -12,7 +12,11 @@ Choose Relaxed, Standard or Veteran on the welcome screen. The selected difficul
 - F, P, N and Y place a fort, a port, a warship or a trade route. Click the map to confirm. Escape cancels.
 - Click open water to send your nearest warship there.
 - Ctrl+click terrain to send a public, color-coded rally beacon on the map and minimap. All nations can see it for 12 campaign seconds; another click replaces it.
+- X toggles a survey grid in the tactical view. Adjacent hex centers are 24 tiles apart. It is a visual ruler only: expansion, attack targets, roads and territory remain on the original tile map. Photo mode hides it.
 - F3 toggles the FPS readout. F2 switches between Quality and Performance for this session. Two consecutive seconds below 30 FPS automatically enable lighter water, shading and terrain detail until you override the setting.
+- F4 on PC toggles local ray-traced shadows and water reflections. Quality mode enables them near the camera, while Performance mode and distant views skip tracing. Pressing F4 in Performance mode selects Quality with tracing and disables automatic switching for the session.
+- F6 on the map toggles photo mode: hide the HUD, realm colors and battle heat. Pan, zoom, rotate and tilt as usual; map clicks do not issue orders. The campaign clock keeps running unless paused.
+- F7 cycles the moving sun, golden hour, high noon, sunset and blue hour. At blue hour windows and roadside lanterns light up under the moon. Lighting is local to your device. Use G to lower the camera, T to raise it and Q/E to orbit. On the map, F6 hides the interface for photos. Press Space first if you want to pause a solo match.
 - Escape opens or closes the menu. F11 toggles fullscreen.
 
 Recruitment compounds at a base rate of 7.5% per game day, calculated in 20 steps. Each of the first 10 barracks adds one percentage point. Depleted armies recruit at least 1.4% of total population per day until the military target is reached. The starting target is 48% or 6,000 troops. Economy shows the current target and supply constraints. Soldiers count toward population and reduce the workforce. Food and gold shortages cause desertion.
@@ -34,6 +38,14 @@ Enable Experimental eras on the welcome screen before starting. All realms share
 Every sound is synthesized by the game: war drums and horns when an attack sets out, a fanfare when you take a realm, a gong when another realm falls, a warning horn on invasion, hammering for construction and coins for trade. The new 6/8 score combines bowed chords, harp, ambient wind and drums that respond to active battles. Stereo reflections, overlapping sound limits and automatic music ducking keep notifications clear. A rising chime marks a new era.
 
 Toggle Music and Sounds in the Escape menu, or press M for music. The choice is saved to ~/.config/offensive-front/settings.txt on Linux and %APPDATA%\OffensiveFront\settings.txt on Windows. Linux audio uses ALSA (libasound.so.2, which PipeWire and PulseAudio also provide). Without it, the game runs silently.
+
+## Rendering and PC lighting
+
+The detailed view uses scanned surfaces and normal maps, a panoramic sky and local settlement scenery. Cottages, gates, garden fences, orchards, fields and undergrowth are decorative: only the strategic buildings affect production, and the worn lanes are not paid trade routes. Distant views use simpler models. The browser uses WebGL and omits native ray tracing; add `?msaa` to the URL to request anti-aliasing.
+
+On PC, F4 turns local ray tracing on or off. The OpenGL shaders trace sunlight and water reflections against a 384 × 384 tile height field of nearby terrain, trees, buildings and visible moving objects including ships and soldiers. The renderer updates moving geometry separately each frame. This single-layer technique approximates overhangs, narrow surfaces and hidden details. It does not require DXR hardware and is not full path tracing. Zoom close to see the effect. F3 indicates when tracing is inactive in the distant view or Performance mode.
+
+The material atlas and sky are adapted from CC0 Poly Haven scans. See `CREDITS.txt` (source: `assets/CREDITS.txt`).
 
 ## Camera and match report
 
@@ -114,7 +126,7 @@ Propose an alliance to block mutual attacks. Bots can refuse if you have less th
 
 ## Play together
 
-**Online cross-play:** Choose Online & LAN multiplayer → Host online room. Share the 12-digit code or click Copy invite. Friends on desktop can type the code or paste the invitation with Ctrl+V, then select Join match. Browser players can open the invite or enter the code at https://game.bergsmaservers.win/. Either platform can host. Use version 1.8.0 on desktop for cross-play.
+**Online cross-play:** Choose Online & LAN multiplayer → Host online room. Share the 12-digit code or click Copy invite. Friends on desktop can type the code or paste the invitation with Ctrl+V, then select Join match. Browser players can open the invite or enter the code at https://game.bergsmaservers.win/. Either platform can host. Use version 1.9.0 on desktop for cross-play.
 
 Only play with trusted friends. PeerJS Cloud handles signaling and WebRTC establishes encrypted game connections. Third-party network traversal services can be involved, peers may learn network addresses, and anyone with the code can join. Restrictive networks may block connections. Keep the host active. No port forwarding is required for online rooms.
 

@@ -3,6 +3,23 @@ use crate::game::{
     SCALE, W, WARSHIP_HP, WARSHIP_SPEED,
 };
 use macroquad::prelude::*;
+#[path = "ambience.rs"]
+mod ambience;
+#[path = "coast_art.rs"]
+mod coast_art;
+#[path = "hamlet.rs"]
+mod hamlet;
+#[path = "infantry.rs"]
+mod infantry;
+#[path = "merchant_art.rs"]
+mod merchant_art;
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "rays.rs"]
+mod rays;
+#[path = "scenery.rs"]
+mod scenery;
+#[path = "village_art.rs"]
+mod village_art;
 pub const NAMES: [&str; 15] = [
     "Wilds", "Aurelia", "Veyra", "Eldwyn", "Solara", "Dravik", "Kaelor", "Rimehold", "Orinth",
     "Sable", "Briar", "Thorne", "Caelum", "Ember", "Aster",
@@ -12,12 +29,16 @@ pub fn rgb(c: u32) -> Color {
 }
 pub fn team(i: usize) -> Color {
     rgb([
-        0x9da787, 0x349dff, 0xff5347, 0x1fce85, 0xffbc2c, 0xb45aff, 0xff8744, 0x19cede, 0xef6098,
+        0x9da787, 0x3299ed, 0xee5145, 0x1fce85, 0xffbc2c, 0xb45aff, 0xff8744, 0x19cede, 0xef6098,
         0x7378ff, 0x95dc2a, 0xd69558, 0x00add6, 0xd74320, 0xb77cca,
     ][i])
 }
+// Opaque model batches use the alpha byte to mark light-emitting surfaces.
+fn luminous(hex: u32) -> Color {
+    Color { a: 0., ..rgb(hex) }
+}
 fn shade(c: Color, k: f32) -> Color {
-    Color::new((c.r * k).min(1.), (c.g * k).min(1.), (c.b * k).min(1.), 1.)
+    Color::new((c.r * k).min(1.), (c.g * k).min(1.), (c.b * k).min(1.), c.a)
 }
 pub fn coord(i: usize) -> Vec3 {
     vec3((i % W) as f32, 0., (i / W) as f32)
@@ -81,7 +102,9 @@ fn elevation(x: f32, z: f32, d: f32) -> f32 {
         return 0.;
     }
     let m = upland(x / 10., z / 10.);
-    let peak = (m * m * 205.) * (0.56 + noise(x, z, 8.) * 0.82);
+    // A ridged spine rather than a single smooth mound at every summit.
+    let spine = 1. - (noise(x + noise(x, z, 55.) * 25., z, 39.) * 2. - 1.).abs();
+    let peak = (m * m * 305.) * (0.4 + spine * spine * 0.83 + noise(x, z, 13.) * 0.36);
     let flat = CAPITALS
         .iter()
         .map(|&i| coord(i).distance_squared(vec3(x, 0., z)))
@@ -109,7 +132,7 @@ impl Batch {
         for p in [a, b, c] {
             m.indices.push(m.vertices.len() as u16);
             let mut v = Vertex::new2(p, vec2(p.x / W as f32, p.z / H as f32), col);
-            v.normal = normal.extend(0.);
+            v.normal = normal.extend(if col.a == 0. { -1. } else { 0. });
             m.vertices.push(v);
         }
     }
@@ -159,36 +182,6 @@ impl Batch {
                 )
             }
         }
-    }
-    fn castle(&mut self, p: Vec3, col: Color) {
-        self.tower(p - Vec3::Y * 2., 13., 11., 3., 8, rgb(0x877968));
-        self.tower(p, 10., 10., 5., 8, rgb(0xeee0bd));
-        for (x, z, h, r) in [
-            (-7., -5., 9., 2.7),
-            (7., -5., 9., 2.7),
-            (-7., 5., 8., 2.7),
-            (7., 5., 8., 2.7),
-            (0., -1., 15., 4.6),
-            (-3., 3., 11., 2.4),
-            (4., 2., 12., 2.),
-        ] {
-            let q = p + vec3(x, 0., z);
-            self.tower(q, r, r, h, 8, rgb(0xffedcd));
-            self.tower(q + Vec3::Y * (h - 1.), r, r + 0.45, 1.3, 8, rgb(0xd2b890));
-            self.tower(q + Vec3::Y * h, r + 0.8, 0., r * 1.74, 8, col);
-            for w in [-0.38, 0.38] {
-                let a = q + vec3(w * r - 0.32, h - 3.7, r * 0.95);
-                self.quad(
-                    a,
-                    a + Vec3::X * 0.64,
-                    a + vec3(0.64, 1.85, 0.),
-                    a + Vec3::Y * 1.85,
-                    rgb(0x293148),
-                )
-            }
-        }
-        self.tower(p + Vec3::Z * 9., 2.2, 2.2, 3.8, 6, rgb(0x483335));
-        self.tower(p + Vec3::Y * 21. - Vec3::Z, 0.23, 0.2, 8., 5, rgb(0xffcf68));
     }
 }
 pub const HW: usize = CW / 2;
@@ -250,6 +243,21 @@ impl Dirty {
 }
 pub struct World {
     pub fast: bool,
+    pub trace: bool,
+    pub photo: bool,
+    pub grid: bool,
+    _shore: Texture2D,
+    #[cfg(not(target_arch = "wasm32"))]
+    scene: rays::Scene,
+    _grain: Texture2D,
+    _scans: Texture2D,
+    sky: Material,
+    panorama: Texture2D,
+    pub lighting: usize,
+    _pine: Texture2D,
+    _oak: Texture2D,
+    ambience: ambience::Ambience,
+    sources: ambience::Sources,
     origin: Option<(usize, usize)>,
     roads: Vec<Vec<usize>>,
     hot: Vec<usize>,
@@ -265,9 +273,12 @@ pub struct World {
     _shadow_tex: Texture2D,
     props: Material,
     districts: Batch,
+    close_districts: u16,
+    low_detail: bool,
     counts: Vec<[i64; 4]>,
     land: Batch,
     models: Vec<(Vec3, Batch)>,
+    pub(super) outcrops: Vec<(Vec3, Vec3, i32)>,
     pub heights: Heights,
     tex: Texture2D,
     pixels: Vec<u8>,
@@ -293,7 +304,7 @@ impl World {
                 }
             })
             .collect();
-        let heights = Heights(heights);
+        let heights = Heights(heights.into_iter().map(|v| v.min(52.)).collect());
         let mut shadows = vec![0f32; BASE.len()];
         let mut shadow = |p: Vec3, r: f32, h: f32| {
             for j in 0..=4 {
@@ -327,7 +338,7 @@ impl World {
         // Keep terrain in independently culled 300-tile patches. Shared
         // corner heights avoid cracks between adjacent patches.
         let point = |x: usize, z: usize| {
-            let c = x + z * CW;
+            let c = x.clamp(1, CW - 1) + z.clamp(1, CH - 1) * CW;
             let h = [c, c - 1, c - CW, c - CW - 1]
                 .iter()
                 .map(|&j| heights.0[j])
@@ -335,54 +346,77 @@ impl World {
                 * 0.25;
             vec3((x * SCALE) as f32, h.max(0.16), (z * SCALE) as f32)
         };
+        // Each patch shares vertices. Sample the same central differences on
+        // both sides of a boundary to avoid lighting seams between sectors.
         let mut patches = Vec::new();
+        let mut outcrops = Vec::new();
         for oz in (0..CH).step_by(30) {
             for ox in (0..CW).step_by(30) {
-                let mut land = Batch(vec![]);
+                let mut mesh = Mesh {
+                    vertices: vec![],
+                    indices: vec![],
+                    texture: None,
+                };
+                let mut corners = [u16::MAX; 31 * 31];
                 for z in oz..oz + 30 {
                     for x in ox..ox + 30 {
                         if BASE[x + z * CW] == 255 {
                             continue;
                         }
-                        let (a, b, c, e) = (
-                            point(x, z),
-                            point(x + 1, z),
-                            point(x + 1, z + 1),
-                            point(x, z + 1),
-                        );
-                        for (u, v, w) in [(a, b, c), (a, c, e)] {
-                            if u.y + v.y + w.y == 0. {
-                                continue;
-                            }
-                            let p = (u + v + w) / 3.;
-                            let n = (w - u).cross(v - u).normalize();
-                            let sun = vec3(-0.63, 0.74, 0.23).normalize();
-                            let mut k = 0.53
-                                + 0.54 * n.dot(sun)
-                                + hash((p.x * 5.) as i32, p.z as i32) * 0.06;
-                            for s in [4., 9., 15., 23.] {
-                                if heights[tile(p + sun * s)] > p.y + s * 0.77 + 1. {
-                                    k *= 0.73;
-                                    break;
+                        let c = x + z * CW;
+                        if river.strength[c] < 32 && d[c] < 1. {
+                            for (neighbor, u, v, inward) in [
+                                (c - CW, (x, z), (x + 1, z), Vec3::Z),
+                                (c + CW, (x, z + 1), (x + 1, z + 1), -Vec3::Z),
+                                (c - 1, (x, z), (x, z + 1), Vec3::X),
+                                (c + 1, (x + 1, z), (x + 1, z + 1), -Vec3::X),
+                            ] {
+                                if BASE[neighbor] != 255 || hash(c as i32, neighbor as i32) > 0.17 {
+                                    continue;
+                                }
+                                let (a, b) = (point(u.0, u.1), point(v.0, v.1));
+                                if a.y.max(b.y) < 2. && (a.y - b.y).abs() < 0.75 {
+                                    outcrops.push(((a + b) * 0.5, inward, c as i32));
                                 }
                             }
-                            let color = if p.y > 24. + noise(p.x, p.z, 10.) * 6. {
-                                0xf3f7ff
-                            } else if p.y > 16. || n.y < 0.57 {
-                                0x999898
-                            } else if d[cell(tile(p))] < 1. {
-                                0xf1da9c
-                            } else if noise(p.x, p.z, 31.) > 0.55 {
-                                0xa2c667
-                            } else {
-                                0x76ae61
-                            };
-                            land.tri(u, v, w, shade(rgb(color), k.max(0.4)))
+                        }
+                        for (u, v) in [
+                            (x, z),
+                            (x + 1, z),
+                            (x + 1, z + 1),
+                            (x, z),
+                            (x + 1, z + 1),
+                            (x, z + 1),
+                        ] {
+                            let index = &mut corners[(v - oz) * 31 + u - ox];
+                            if *index == u16::MAX {
+                                let p = point(u, v);
+                                let dx = point(u + 1, v).y - point(u - 1, v).y;
+                                let dz = point(u, v + 1).y - point(u, v - 1).y;
+                                let coast = [
+                                    u + v * CW,
+                                    u - 1 + v * CW,
+                                    u + (v - 1) * CW,
+                                    u - 1 + (v - 1) * CW,
+                                ]
+                                .iter()
+                                .any(|&c| BASE[c] == 255);
+                                let mut vertex = Vertex::new2(
+                                    p,
+                                    Vec2::ZERO,
+                                    if coast { rgb(0xf1da9c) } else { rgb(0x577c3a) },
+                                );
+                                vertex.normal =
+                                    vec3(-dx, 2. * SCALE as f32, -dz).normalize().extend(0.);
+                                *index = mesh.vertices.len() as u16;
+                                mesh.vertices.push(vertex);
+                            }
+                            mesh.indices.push(*index);
                         }
                     }
                 }
-                if !land.0.is_empty() {
-                    patches.push((coord(center(ox + 15 + (oz + 15) * CW)), land));
+                if !mesh.indices.is_empty() {
+                    patches.push((coord(center(ox + 15 + (oz + 15) * CW)), Batch(vec![mesh])));
                 }
             }
         }
@@ -398,38 +432,33 @@ impl World {
                 if d[cell(i)] < 1.
                     || valley[cell(i)] < 1.
                     || p.y > 13.
-                    || noise(p.x, p.z, 100.) < 0.64
-                    || hash(x + 12, z) < 0.37
+                    || noise(p.x, p.z, 100.) < 0.59
+                    || hash(x + 12, z) < 0.28
                     || CAPITALS
                         .iter()
                         .any(|&c| coord(c).distance_squared(p) < 1550.)
                 {
                     continue;
                 }
-                let h = 3.8 + hash(x, z) * 4.;
-                shadow(p, h * 0.48, h);
-                let col = if hash(z, x) > 0.5 {
-                    rgb(0x247354)
-                } else {
-                    rgb(0x2c6246)
-                };
-                let models = &mut models[sector(i)].1;
-                models.tower(p - Vec3::Y * 1.1, h * 0.32, 0., h, 5, col);
-                models.tower(
-                    p + Vec3::Y * h * 0.28,
-                    h * 0.235,
-                    0.,
-                    h * 0.72,
-                    5,
-                    shade(col, 1.21),
-                );
+                for k in 0..4 {
+                    let angle = hash(x + k, z) * std::f32::consts::TAU;
+                    let mut q = p + vec3(angle.cos(), 0., angle.sin()) * k as f32 * 4.5;
+                    let idx = tile(q);
+                    if BASE[cell(idx)] == 255 || valley[cell(idx)] < 1. {
+                        continue;
+                    }
+                    q.y = heights[idx];
+                    let h = 7. + hash(x + 12, z + k) * 8.;
+                    shadow(q, h * 0.32, h);
+                    models[sector(idx)].1.pine(q, h, hash(x + k * 19, z));
+                }
             }
         }
         for (j, &i) in CAPITALS.iter().enumerate() {
             shadow(coord(i), 16., 17.);
             models[sector(i)]
                 .1
-                .castle(coord(i) + Vec3::Y * heights[i], team(j + 1))
+                .keep(coord(i) + Vec3::Y * heights[i], team(j + 1))
         }
         let pixels: Vec<u8> = d
             .iter()
@@ -477,10 +506,92 @@ impl World {
             })
             .collect();
         let shadow_map = Texture2D::from_rgba8(CW as u16, CH as u16, &shade_data);
+        // Signed distance is interpolated separately from the nearest-filtered
+        // ownership texture so waves need not follow the tactical grid.
+        let shoreline: Vec<u8> = d
+            .iter()
+            .enumerate()
+            .flat_map(|(i, &dist)| {
+                let sign = if BASE[i] == 255 { -1. } else { 1. };
+                let meters = dist * 10. + sign * 5.;
+                // Pack relief and woodland into spare channels, keeping the
+                // far atlas legible without submitting distant model meshes.
+                let mut hill = 0.5;
+                let mut woods = 0.;
+                if BASE[i] != 255 && i > CW && i + CW < BASE.len() {
+                    let slope = vec2(
+                        heights.0[i - 1] - heights.0[i + 1],
+                        heights.0[i - CW] - heights.0[i + CW],
+                    );
+                    hill = (0.5 + (-slope.x + slope.y * 0.4) * 0.043).clamp(0., 1.);
+                    let p = coord(center(i));
+                    if dist >= 1. && heights.0[i] < 14. && valley[i] >= 1. {
+                        woods = ((noise(p.x, p.z, 100.) - 0.545) * 6.5).clamp(0., 1.);
+                    }
+                }
+                [
+                    (128. + meters * 2.) as u8,
+                    (128. + meters * 0.2) as u8,
+                    (hill * 255.) as u8,
+                    (woods * 255.) as u8,
+                ]
+            })
+            .collect();
+        let shore = Texture2D::from_rgba8(CW as u16, CH as u16, &shoreline);
+        shore.set_filter(FilterMode::Linear);
+        let grain = scenery::ground_texture();
+        let photo_texture = |data: &[u8]| {
+            let tex = Texture2D::from_file_with_format(data, Some(ImageFormat::Jpeg));
+            tex.set_filter(FilterMode::Linear);
+            tex
+        };
+        let scans = photo_texture(include_bytes!("../assets/materials.jpg"));
+        let panorama = photo_texture(include_bytes!("../assets/sky.jpg"));
+        let sky = load_material(
+            ShaderSource::Glsl {
+                vertex: include_str!("map.vert"),
+                fragment: include_str!("sky.frag"),
+            },
+            MaterialParams {
+                uniforms: vec![
+                    UniformDesc::new("twilight", UniformType::Float1),
+                    UniformDesc::new("sun", UniformType::Float3),
+                    UniformDesc::new("clock", UniformType::Float1),
+                ],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let pine = scenery::evergreen();
+        let oak = Texture2D::from_file_with_format(
+            include_bytes!("../assets/oak.png"),
+            Some(ImageFormat::Png),
+        );
+        oak.set_filter(FilterMode::Linear);
+        #[cfg(not(target_arch = "wasm32"))]
+        let scene = rays::Scene::new();
+        #[cfg(not(target_arch = "wasm32"))]
+        let tracing = include_str!("rays.glsl");
+        #[cfg(target_arch="wasm32")]
+        let tracing="float contact(vec3 p){return 1.;} float sunlight(vec3 p,vec3 s){return 1.;} vec3 reflectedScene(vec3 p,vec3 r,vec3 sky){return sky;}";
+        let shader = |source: &str| {
+            source
+                .replace("// RAY_FUNCTIONS", tracing)
+                .replace("// LIGHTING", include_str!("lighting.glsl"))
+        };
+        let fragment = shader(include_str!("map.frag")).replace(
+            "// NATIVE_SKY",
+            if cfg!(target_arch = "wasm32") {
+                ""
+            } else {
+                "#define NATIVE_SKY"
+            },
+        );
+        let model_fragment = shader(include_str!("model.frag"));
         let material = load_material(
             ShaderSource::Glsl {
                 vertex: include_str!("map.vert"),
-                fragment: include_str!("map.frag"),
+                fragment: &fragment,
             },
             MaterialParams {
                 pipeline_params: miniquad::PipelineParams {
@@ -489,13 +600,27 @@ impl World {
                     ..Default::default()
                 },
                 textures: vec![
+                    "Scans".into(),
+                    "Shore".into(),
+                    "Grain".into(),
+                    #[cfg(not(target_arch = "wasm32"))]
+                    "Scene".into(),
+                    #[cfg(not(target_arch = "wasm32"))]
+                    "Environment".into(),
                     "Shadows".to_string(),
                     "Heat".to_string(),
                     "Detail".to_string(),
                 ],
                 uniforms: vec![
+                    UniformDesc::new("twilight", UniformType::Float1),
+                    UniformDesc::new("sun", UniformType::Float3),
                     UniformDesc::new("clock", UniformType::Float1),
+                    #[cfg(not(target_arch = "wasm32"))]
+                    UniformDesc::new("rayOrigin", UniformType::Float2),
                     UniformDesc::new("origin", UniformType::Float2),
+                    UniformDesc::new("keep", UniformType::Float2),
+                    UniformDesc::new("photo", UniformType::Float1),
+                    UniformDesc::new("grid", UniformType::Float1),
                     UniformDesc::new("fast", UniformType::Float1),
                     UniformDesc::new("eye", UniformType::Float3),
                 ],
@@ -511,7 +636,7 @@ impl World {
         let props = load_material(
             ShaderSource::Glsl {
                 vertex: include_str!("map.vert"),
-                fragment: include_str!("model.frag"),
+                fragment: &model_fragment,
             },
             MaterialParams {
                 pipeline_params: miniquad::PipelineParams {
@@ -519,17 +644,43 @@ impl World {
                     depth_write: true,
                     ..Default::default()
                 },
+                textures: vec![
+                    "Oak".into(),
+                    "Pine".into(),
+                    "Scans".into(),
+                    #[cfg(not(target_arch = "wasm32"))]
+                    "Scene".into(),
+                ],
                 uniforms: vec![
+                    #[cfg(not(target_arch = "wasm32"))]
+                    UniformDesc::new("rayOrigin", UniformType::Float2),
+                    UniformDesc::new("fast", UniformType::Float1),
                     UniformDesc::new("eye", UniformType::Float3),
+                    UniformDesc::new("twilight", UniformType::Float1),
+                    UniformDesc::new("sun", UniformType::Float3),
                     UniformDesc::new("clock", UniformType::Float1),
                 ],
                 ..Default::default()
             },
         )
         .unwrap();
+        props.set_texture("Scans", scans.clone());
+        material.set_texture("Scans", scans.clone());
+        #[cfg(not(target_arch = "wasm32"))]
+        scene.bind(&props);
+        props.set_texture("Oak", oak.clone());
+        props.set_texture("Pine", pine.clone());
+        material.set_texture("Shore", shore.clone());
+        material.set_texture("Grain", grain.clone());
+        #[cfg(not(target_arch = "wasm32"))]
+        scene.bind(&material);
+        #[cfg(not(target_arch = "wasm32"))]
+        material.set_texture("Environment", panorama.clone());
         let local = vec![0; DETAIL * DETAIL * 4];
         let detail = Texture2D::from_rgba8(DETAIL as u16, DETAIL as u16, &local);
-        detail.set_filter(FilterMode::Nearest);
+        // Snap owner lookups to texel centers; use linear taps only for the
+        // painted border and road verges, never for the simulation.
+        detail.set_filter(FilterMode::Linear);
         material.set_texture("Detail", detail.clone());
         Self {
             patches,
@@ -542,10 +693,28 @@ impl World {
             _shadow_tex: shadow_map,
             props,
             districts: Batch(vec![]),
+            close_districts: 0,
+            low_detail: false,
             counts: vec![],
             land,
             models,
+            outcrops,
             fast: false,
+            photo: false,
+            grid: false,
+            _shore: shore,
+            trace: !cfg!(target_arch = "wasm32"),
+            _grain: grain,
+            _scans: scans,
+            sky,
+            panorama,
+            lighting: 0,
+            _pine: pine,
+            _oak: oak,
+            ambience: ambience::Ambience::new(),
+            sources: ambience::Sources::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            scene,
             origin: None,
             roads: Vec::new(),
             hot: Vec::new(),
@@ -557,20 +726,58 @@ impl World {
             material,
         }
     }
-    pub fn update(&mut self, g: &Game, focus: Vec3) {
+    pub fn update(&mut self, g: &Game, focus: Vec3, distance: f32) {
+        // Cache nearby districts at one of two detail levels. Hysteresis keeps
+        // small camera motions from rebuilding the meshes and shadow atlas.
+        let mut close = 0u16;
         let counts: Vec<_> = g
             .realms
             .iter()
-            .map(|r| if r.area > 0 { r.build } else { [0; 4] })
+            .enumerate()
+            .map(|(id, r)| {
+                if id == 0 || r.area == 0 {
+                    return [0; 4];
+                }
+                let delta = coord(CAPITALS[id - 1]).distance(focus);
+                if delta > distance * 1.9 + 500. {
+                    return [0; 4];
+                }
+                let threshold = if self.fast { 355. } else { 560. };
+                let margin = if self.close_districts & (1 << id) != 0 {
+                    45.
+                } else {
+                    0.
+                };
+                if distance.max(delta) < threshold + margin {
+                    close |= 1 << id;
+                }
+                r.build
+            })
             .collect();
-        if counts != self.counts {
+        if counts != self.counts || close != self.close_districts || self.low_detail != self.fast {
+            self.low_detail = self.fast;
+            self.close_districts = close;
+            #[cfg(not(target_arch = "wasm32"))]
+            self.scene.invalidate();
+            self.sources = ambience::Sources::default();
             self.districts = Batch(vec![]);
             for (id, build) in counts.iter().enumerate().skip(1) {
+                if close & (1 << id) != 0 {
+                    hamlet::populate(
+                        &mut self.districts,
+                        id,
+                        &self.heights,
+                        build,
+                        !self.fast,
+                        &mut self.sources,
+                    );
+                }
                 for (kind, &count) in build.iter().enumerate() {
                     for n in 0..count.clamp(0, 128) as usize {
                         let mut pos = building_pos(id, kind, n);
                         pos.y = self.heights[tile(pos)];
-                        self.districts.building(pos, kind, team(id));
+                        self.districts
+                            .building(pos, kind, team(id), close & (1 << id) != 0);
                     }
                 }
             }
@@ -761,7 +968,44 @@ impl World {
             l.at.y = self.heights[tile(l.at)];
         }
     }
-    pub fn draw(&self, t: f32, g: &Game, camera: &Camera3D, lerp: f32, armies: &[Army]) {
+    fn sun(&self, t: f32) -> Vec3 {
+        let (a, elevation) = match self.lighting {
+            1 => (-1.12, 0.24),
+            2 => (0.85, 1.82),
+            3 => (2.76, 0.12),
+            4 => (-2.77, 0.235),
+            _ => {
+                let a = t * 0.012 - 1.35;
+                (a, 0.63 + 0.39 * a.cos())
+            }
+        };
+        vec3(a.sin(), elevation, a.cos()).normalize()
+    }
+    pub fn draw_sky(&self, camera: &Camera3D, mesh: &mut Mesh, t: f32) {
+        let forward = (camera.target - camera.position).normalize();
+        // In the normal overhead view the terrain completely covers the sky.
+        if forward.y < -(camera.fovy * 0.5).sin() - camera.position.y / 23000. {
+            return;
+        }
+        let right = forward.cross(camera.up).normalize();
+        let up = right.cross(forward);
+        let half = (camera.fovy * 0.5).tan();
+        let aspect = screen_width() / screen_height();
+        mesh.texture = Some(self.panorama.clone());
+        for vertex in &mut mesh.vertices {
+            let x = vertex.position.x / screen_width() * 2. - 1.;
+            let y = 1. - vertex.position.y / screen_height() * 2.;
+            vertex.normal = (forward + half * (up * y + right * (x * aspect))).extend(0.);
+        }
+        self.sky
+            .set_uniform("twilight", (self.lighting == 4) as u8 as f32);
+        self.sky.set_uniform("sun", self.sun(t));
+        self.sky.set_uniform("clock", t);
+        gl_use_material(&self.sky);
+        draw_mesh(mesh);
+        gl_use_default_material();
+    }
+    pub fn draw(&mut self, t: f32, g: &Game, camera: &Camera3D, lerp: f32, armies: &[Army]) {
         let (eye, focus) = (camera.position, camera.target);
         // Reject whole terrain and forest sectors outside the camera frustum.
         let matrix = camera.matrix().transpose();
@@ -778,43 +1022,23 @@ impl World {
                 .all(|p| p.dot(at.extend(1.)) + r * p.truncate().length() >= 0.)
         };
         let extra = lerp * SAIL;
-        self.material.set_uniform("clock", t);
-        self.material
-            .set_uniform("fast", if self.fast { 1.0f32 } else { 0.0 });
-        self.material.set_uniform("eye", eye);
-        self.props.set_uniform("eye", eye);
-        self.props.set_uniform("clock", t);
-        gl_use_material(&self.material);
-
-        let range = eye.distance(focus) * 1.9 + 500.;
-        for (at, b) in &self.patches {
-            if range < (if self.fast { 3600. } else { 6200. })
-                && at.distance(focus) < range
-                && visible(*at, 225.)
-            {
-                for m in &b.0 {
-                    draw_mesh(m)
-                }
-            }
-        }
-        // Draw the ocean/overview last: land depth rejects hidden fragments.
-        for m in &self.land.0 {
-            draw_mesh(m)
-        }
-        gl_use_material(&self.props);
-        if range < 6200. {
-            for (at, batch) in &self.models {
-                if at.distance(focus) < range && visible(*at, 460.) {
-                    for m in &batch.0 {
-                        draw_mesh(m)
-                    }
-                }
-            }
-            for m in &self.districts.0 {
-                draw_mesh(m)
-            }
-        }
         let mut ships = Batch(vec![]);
+        // Use the live port list so newly built piers always have clear approaches.
+        let shore_range = if self.fast { 230. } else { 550. };
+        if eye.distance(focus) < shore_range {
+            for &(p, inland, seed) in &self.outcrops {
+                if p.distance_squared(eye) < shore_range * shore_range
+                    && visible(p, 6.)
+                    && !g
+                        .realms
+                        .iter()
+                        .flat_map(|r| &r.ports)
+                        .any(|&i| coord(i).distance_squared(p) < 400.)
+                {
+                    coast_art::outcrop(&mut ships, p, inland, seed);
+                }
+            }
+        }
         for (x, z) in [
             (162., 184.),
             (140., 389.),
@@ -944,9 +1168,7 @@ impl World {
                 }
             }
         }
-        for m in &forts.0 {
-            draw_mesh(m)
-        }
+
         // Troop transports: a dark hull, a sail in the realm's colors and a white wake.
         for (id, r) in g.realms.iter().enumerate().skip(1) {
             for f in &r.fleets {
@@ -1139,46 +1361,9 @@ impl World {
                     };
                     if rt.sea {
                         let q = vec3(x, 0.5 + 0.2 * (t * 2.1 + x * 0.1).sin(), z);
-                        let up = Vec3::Y * 1.3;
-                        let (bow, sl, sr) = (
-                            q + fwd * 5.5 + Vec3::Y * 0.5,
-                            q - fwd * 3.8 - side * 2.,
-                            q - fwd * 3.8 + side * 2.,
-                        );
-                        let (ml, mr) = (q + fwd * 0.8 - side * 2.3, q + fwd * 0.8 + side * 2.3);
-                        let keel = q - Vec3::Y * 0.4;
-                        for (a, b) in [(sl, ml), (ml, bow), (bow, mr), (mr, sr), (sr, sl)] {
-                            ships.quad(a, b, b + up, a + up, rgb(0x7a4b32));
-                            ships.tri(a, b, keel, rgb(0x4a2c1e));
-                        }
-                        ships.tri(sl + up, ml + up, mr + up, rgb(0xc18f5f));
-                        ships.tri(sl + up, mr + up, sr + up, rgb(0xc18f5f));
-                        ships.tri(ml + up, bow + up, mr + up, rgb(0xc18f5f));
-                        ships.tower(q - fwd * 2. + up, 0.8, 0.8, 1.1, 4, rgb(0x9b6b3e));
-                        let mast = q + up;
-                        ships.tower(mast, 0.2, 0.15, 9.5, 4, rgb(0x3b241b));
-                        let belly = fwd * 0.9;
-                        let (a, b) = (
-                            mast + Vec3::Y * 2.5 - side * 3.,
-                            mast + Vec3::Y * 2.5 + side * 3.,
-                        );
-                        let (c, e) = (
-                            mast + Vec3::Y * 8.5 + side * 2.6,
-                            mast + Vec3::Y * 8.5 - side * 2.6,
-                        );
-                        let mid = (a + b + c + e) * 0.25 + belly;
-                        ships.tri(a, b, mid, rgb(0xe8dfc6));
-                        ships.tri(b, c, mid, rgb(0xf6efdc));
-                        ships.tri(c, e, mid, rgb(0xf6efdc));
-                        ships.tri(e, a, mid, rgb(0xe8dfc6));
-                        let s0 = mast + Vec3::Y * 5.2 + belly * 0.9;
-                        ships.quad(
-                            s0 - side * 2.9,
-                            s0 + side * 2.9,
-                            s0 + side * 2.9 + Vec3::Y * 1.2,
-                            s0 - side * 2.9 + Vec3::Y * 1.2,
-                            colors,
-                        );
+                        let close = eye.distance_squared(q)
+                            < if self.fast { 150. * 150. } else { 360. * 360. };
+                        merchant_art::cog(&mut ships, q, fwd, side, colors, t, close);
                     } else {
                         let q = vec3(x, self.heights[tile(vec3(x, 0., z))].max(0.3), z);
                         let bob = (t * 7. + x).sin().abs() * 0.15;
@@ -1405,6 +1590,7 @@ impl World {
             if !near(army.pos.x, army.pos.z) {
                 continue;
             }
+            let detailed = !self.fast && eye.distance_squared(army.pos) < 165. * 165.;
             let fwd = (army.target - army.pos).with_y(0.).normalize_or(Vec3::X);
             let side = vec3(-fwd.z, 0., fwd.x);
             let n = ((army.troops.max(1) as f32).sqrt() / 3.4).clamp(4., 30.) as usize;
@@ -1423,6 +1609,7 @@ impl World {
                     team(army.owner),
                     t,
                     k as f32 * 1.7,
+                    detailed,
                 );
             }
             let flag = ground(army.pos + fwd * 4.5 + side * 2.3);
@@ -1455,6 +1642,7 @@ impl World {
                         team(army.enemy),
                         t,
                         k as f32 * 2.3 + 1.,
+                        detailed,
                     );
                 }
                 // Steel flashing where the lines meet.
@@ -1483,6 +1671,85 @@ impl World {
                 }
             }
         }
+        // Assemble visible moving geometry before tracing this frame.
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let origin = if self.trace && !self.fast && eye.distance(focus) < 680. {
+                self.scene.refresh(
+                    focus,
+                    &self.patches,
+                    &self.models,
+                    &self.districts,
+                    [&ships, &forts],
+                )
+            } else {
+                Vec2::splat(-100000.)
+            };
+            self.material.set_uniform("rayOrigin", origin);
+            self.props.set_uniform("rayOrigin", origin);
+        }
+        let keep = CAPITALS
+            .iter()
+            .map(|&i| coord(i))
+            .min_by_key(|p| p.distance_squared(focus) as u32)
+            .unwrap();
+        self.material.set_uniform("keep", vec2(keep.x, keep.z));
+        let twilight = (self.lighting == 4) as u8 as f32;
+        self.material.set_uniform("twilight", twilight);
+        self.props.set_uniform("twilight", twilight);
+        self.material.set_uniform("sun", self.sun(t));
+        self.props.set_uniform("sun", self.sun(t));
+        self.material.set_uniform("clock", t);
+        self.material.set_uniform(
+            "grid",
+            if self.grid && !self.photo {
+                1.0f32
+            } else {
+                0.0
+            },
+        );
+        self.material
+            .set_uniform("photo", if self.photo { 1.0f32 } else { 0.0 });
+        self.material
+            .set_uniform("fast", if self.fast { 1.0f32 } else { 0.0 });
+        self.material.set_uniform("eye", eye);
+        self.props
+            .set_uniform("fast", if self.fast { 1.0f32 } else { 0.0 });
+        self.props.set_uniform("eye", eye);
+        self.props.set_uniform("clock", t);
+        gl_use_material(&self.material);
+
+        let range = eye.distance(focus) * 1.9 + 500.;
+        for (at, b) in &self.patches {
+            if range < (if self.fast { 3600. } else { 6200. })
+                && at.distance(focus) < range
+                && visible(*at, 225.)
+            {
+                for m in &b.0 {
+                    draw_mesh(m)
+                }
+            }
+        }
+        // Draw the ocean/overview last: land depth rejects hidden fragments.
+        for m in &self.land.0 {
+            draw_mesh(m)
+        }
+        gl_use_material(&self.props);
+        if range < 6200. {
+            for (at, batch) in &self.models {
+                if at.distance(focus) < range && visible(*at, 460.) {
+                    for m in &batch.0 {
+                        draw_mesh(m)
+                    }
+                }
+            }
+            for m in &self.districts.0 {
+                draw_mesh(m)
+            }
+        }
+        for m in &forts.0 {
+            draw_mesh(m)
+        }
         for m in &ships.0 {
             draw_mesh(m)
         }
@@ -1492,30 +1759,76 @@ impl World {
                 continue;
             }
             let mut flag = Batch(vec![]);
-            for j in 0..6 {
-                let a = |k: f32| p + vec3(k * 1.4, -k * 0.09, (t * 4. - k).sin() * k * 0.32);
-                let b = a(j as f32);
-                let c = a(j as f32 + 1.);
-                flag.quad(
-                    b,
-                    c,
-                    c - Vec3::Y * 4.,
-                    b - Vec3::Y * 4.,
-                    shade(
-                        team(g.tiles[i] as usize),
-                        1. + 0.2 * (t * 4. - j as f32).cos(),
-                    ),
+            let cloth = |u: f32, v: f32| {
+                let wave = t * 3.9 - u * 7.8 + v * 0.45;
+                p + vec3(
+                    u * 8.4,
+                    -v * 4. - u * 0.55 + u * wave.cos() * 0.34,
+                    u * (1.43 * wave.sin() + 0.42 * (wave * 2.3).sin()),
                 )
+            };
+
+            let color = team(g.tiles[i] as usize);
+            let strips = if eye.distance_squared(p) < 300. * 300. {
+                18
+            } else {
+                6
+            };
+            for j in 0..strips {
+                let u = j as f32 / strips as f32;
+                let next = (j + 1) as f32 / strips as f32;
+                // Paint the insignia in cloth coordinates so it cannot clip
+                // through the waving fabric or disappear from the reverse side.
+                flag.quad(
+                    cloth(u, 0.),
+                    cloth(next, 0.),
+                    cloth(next, 1.),
+                    cloth(u, 1.),
+                    color,
+                );
+                let cloth_uv = [
+                    (u, 0.),
+                    (next, 0.),
+                    (next, 1.),
+                    (u, 0.),
+                    (next, 1.),
+                    (u, 1.),
+                ];
+                for (v, (x, y)) in flag.0[0].vertices[j * 6..].iter_mut().zip(cloth_uv) {
+                    v.normal.w = -2.;
+                    v.uv = vec2(x, y);
+                }
             }
             draw_mesh(&flag.0[0])
         }
         gl_use_default_material();
+        let glow = if self.lighting == 4 {
+            1.
+        } else {
+            ((0.38 - self.sun(t).y) * 2.).clamp(0., 0.62)
+        };
+        self.ambience
+            .draw(&self.sources, camera, t, glow, self.fast);
     }
 }
 
 /// A marching soldier: legs, tunic in the realm's color, head, helmet and spear.
-fn soldier(b: &mut Batch, p: Vec3, fwd: Vec3, side: Vec3, col: Color, t: f32, phase: f32) {
+fn soldier(
+    b: &mut Batch,
+    p: Vec3,
+    fwd: Vec3,
+    side: Vec3,
+    col: Color,
+    t: f32,
+    phase: f32,
+    detailed: bool,
+) {
     let mark = b.mark();
+    if detailed {
+        infantry::guard(b, p, fwd, side, col, t, phase);
+        b.scale_since(mark, p, 2.);
+        return;
+    }
     let base = p + Vec3::Y * ((t * 8. + phase).sin().abs() * 0.3);
     b.tower(base, 0.42, 0.36, 1.2, 4, rgb(0x3a3028));
     b.tower(base + Vec3::Y * 1.2, 0.62, 0.5, 1.4, 4, col);
@@ -1580,69 +1893,11 @@ impl Batch {
             rgb(0x573b38),
         );
     }
-    fn building(&mut self, p: Vec3, kind: usize, col: Color) {
+    fn building(&mut self, p: Vec3, kind: usize, col: Color, close: bool) {
         self.tower(p - Vec3::Y * 1.8, 5.1, 4.85, 2.2, 8, rgb(0xc3a779));
         let p = p + Vec3::Y * 0.46;
         match kind {
-            0 => {
-                for j in 0..6 {
-                    let a = p + vec3(-3.6 + j as f32 * 1.23, 0., -3.);
-                    self.quad(
-                        a,
-                        a + Vec3::X,
-                        a + vec3(1., 0., 6.),
-                        a + Vec3::Z * 6.,
-                        if j % 2 == 0 {
-                            rgb(0xffdc60)
-                        } else {
-                            rgb(0xe6a72c)
-                        },
-                    )
-                }
-                let q = p + vec3(-1.5, 0., -1.);
-                self.tower(q, 1.9, 1.4, 5., 8, rgb(0xfff0cd));
-                self.tower(q + Vec3::Y * 5., 1.8, 0., 2., 8, rgb(0xb95233));
-                let hub = q + vec3(0., 4.9, 1.8);
-                for j in 0..4 {
-                    let t = std::f32::consts::FRAC_PI_2 * j as f32 + 0.65;
-                    let v = vec3(t.cos(), t.sin(), 0.);
-                    let side = vec3(-v.y, v.x, 0.);
-                    self.quad(
-                        hub,
-                        hub + v * 3.8,
-                        hub + v * 3.8 + side * 0.85,
-                        hub + side * 0.2,
-                        rgb(0xfff8da),
-                    )
-                }
-            }
-            1 => {
-                self.house(p + vec3(-2., 0., 0.), 2.5, 3.2, rgb(0xc45334));
-                self.house(p + vec3(1.7, 0., -1.5), 2.4, 4.6, rgb(0xdf7540));
-                self.house(p + vec3(1.6, 0., 2.), 1.9, 2.8, rgb(0xa33d2b));
-            }
-            2 => {
-                for x in [-3., 3.] {
-                    for z in [-2., 2.] {
-                        self.tower(p + vec3(x, 0., z), 0.25, 0.24, 3., 4, rgb(0x633d25))
-                    }
-                }
-                for j in 0..8 {
-                    let peak = p + vec3(-4. + j as f32, 4.5, 0.);
-                    let c = if j % 2 == 0 {
-                        rgb(0xe33e43)
-                    } else {
-                        rgb(0xfff1c2)
-                    };
-                    for z in [-3., 3.] {
-                        let end = peak + vec3(0., -1.8, z);
-                        self.quad(peak, peak + Vec3::X, end + Vec3::X, end, c)
-                    }
-                }
-                for x in [-2., 0., 2.] {
-                    self.tower(p + vec3(x, 0., 2.), 1.3, 1.3, 1.3, 4, rgb(0xbe752b))
-                }
-            }
+            0..=2 => village_art::building(self, p, kind, close),
             _ => {
                 self.house(p, 4.3, 3.7, rgb(0x414969));
                 for x in [-3., 3.] {
@@ -1660,6 +1915,41 @@ impl Batch {
                     col,
                 )
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod art_tests {
+    use super::*;
+    #[test]
+    fn detailed_assets_fit_renderer_batches() {
+        let heights = Heights(vec![2.; CW * CH]);
+        let mut batch = Batch(vec![]);
+        let p = coord(CAPITALS[0]);
+        batch.keep(p, team(1));
+        let mut sources = ambience::Sources::default();
+        hamlet::populate(&mut batch, 1, &heights, &[1, 1, 1, 0], true, &mut sources);
+        assert!(!sources.chimneys.is_empty() && !sources.lamps.is_empty());
+        assert!(sources
+            .chimneys
+            .iter()
+            .chain(&sources.lamps)
+            .all(|p| p.is_finite()));
+        for k in 0..30 {
+            infantry::guard(&mut batch, p, Vec3::Z, Vec3::X, team(1), 0., k as f32);
+        }
+        assert!(batch.0.len() > 1);
+        for mesh in batch.0 {
+            assert!(mesh.vertices.len() < 32000 && mesh.indices.len() < 32000);
+            assert!(mesh
+                .indices
+                .iter()
+                .all(|&i| (i as usize) < mesh.vertices.len()));
+            assert!(mesh
+                .vertices
+                .iter()
+                .all(|v| v.position.is_finite() && v.normal.is_finite() && v.uv.is_finite()));
         }
     }
 }
