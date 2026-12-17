@@ -259,76 +259,98 @@ impl Client {
         match self.0.receive() {
             Ok(bytes) => {
                 let s: State = serde_json::from_slice(&bytes).map_err(|_| ())?;
-                if let Some(runs) = &s.runs {
-                    let mut end = 0;
-                    for &(code, n) in runs {
-                        let start = code / 16;
-                        if start < end
-                            || start >= MAP.len()
-                            || n == 0
-                            || n > MAP.len() - start
-                            || !(1..=N).contains(&(code % 16))
-                            || MAP[start..start + n].contains(&255)
-                        {
-                            return Err(());
-                        }
-                        end = start + n;
-                    }
-                }
-                if !matches!(s.speed, 1 | 3 | 6)
-                    || (s.fresh && s.runs.is_none())
-                    || s.difficulty > 2
-                    || s.market
-                        .pending
-                        .iter()
-                        .any(|o| !(1..=N).contains(&o.from) || !(1..=N).contains(&o.to))
+                if (s.fresh && s.runs.is_none())
                     || !(2..=N).contains(&s.seat)
-                    || s.realms.len() != N + 1
                     || s.humans.len() != N + 1
                     || s.tiles.iter().any(|&n| n / 16 >= MAP.len() || n % 16 > N)
-                    || s.winner > N
-                    || s.realms.iter().any(|r| {
-                        r.waves.len() > MAX_FRONTS
-                            || r.waves.iter().any(|o| o.target >= MAP.len() || o.enemy > N)
-                            || r.fleets.len() > MAX_FLEETS
-                            || r.fleets.iter().any(|f| {
-                                f.target >= MAP.len()
-                                    || f.route.is_empty()
-                                    || f.route.len() > 4096
-                                    || f.route.iter().any(|&i| i >= MAP.len())
-                                    || !f.length.is_finite()
-                                    || !f.at.is_finite()
-                            })
-                            || r.forts.len() > MAX_FORTS * N + N * MAX_FORTS
-                            || r.ports.len() > 200
-                            || r.warships.len() > MAX_WARSHIPS * 2
-                            || r.routes.len() > 64
-                            || r.forts.iter().chain(&r.ports).any(|&i| i >= MAP.len())
-                            || r.warships.iter().any(|w| {
-                                w.route.is_empty()
-                                    || w.route.len() > 4096
-                                    || w.route.iter().chain(&w.aim).any(|&i| i >= MAP.len())
-                                    || !w.at.is_finite()
-                                    || !w.length.is_finite()
-                            })
-                            || r.routes.iter().any(|t| {
-                                t.partner > N
-                                    || t.path.len() < 2
-                                    || t.path.len() > 4096
-                                    || t.ships.len() > 256
-                                    || t.path.iter().any(|&i| i >= MAP.len())
-                                    || t.ships.iter().any(|d| !d.is_finite())
-                            })
-                    })
                 {
                     return Err(());
                 }
+                validate(
+                    &s.realms,
+                    &s.market,
+                    s.runs.as_deref(),
+                    s.speed,
+                    s.difficulty,
+                    s.winner,
+                )?;
                 Ok(Some(s))
             }
             Err(mpsc::TryRecvError::Empty) => Ok(None),
             _ => Err(()),
         }
     }
+}
+/// Shared structural checks for incoming snapshots and local campaign saves.
+pub(crate) fn validate(
+    realms: &[Realm],
+    market: &Exchange,
+    runs: Option<&[(usize, usize)]>,
+    speed: usize,
+    difficulty: usize,
+    winner: usize,
+) -> Result<(), ()> {
+    if let Some(runs) = runs {
+        let mut end = 0;
+        for &(code, n) in runs {
+            let start = code / 16;
+            if start < end
+                || start >= MAP.len()
+                || n == 0
+                || n > MAP.len() - start
+                || !(1..=N).contains(&(code % 16))
+                || MAP[start..start + n].contains(&255)
+            {
+                return Err(());
+            }
+            end = start + n;
+        }
+    }
+    if !matches!(speed, 1 | 3 | 6)
+        || difficulty > 2
+        || market
+            .pending
+            .iter()
+            .any(|o| !(1..=N).contains(&o.from) || !(1..=N).contains(&o.to))
+        || realms.len() != N + 1
+        || winner > N
+        || realms.iter().any(|r| {
+            r.waves.len() > MAX_FRONTS
+                || r.waves.iter().any(|o| o.target >= MAP.len() || o.enemy > N)
+                || r.fleets.len() > MAX_FLEETS
+                || r.fleets.iter().any(|f| {
+                    f.target >= MAP.len()
+                        || f.route.is_empty()
+                        || f.route.len() > 4096
+                        || f.route.iter().any(|&i| i >= MAP.len())
+                        || !f.length.is_finite()
+                        || !f.at.is_finite()
+                })
+                || r.forts.len() > MAX_FORTS * N + N * MAX_FORTS
+                || r.ports.len() > 200
+                || r.warships.len() > MAX_WARSHIPS * 2
+                || r.routes.len() > 64
+                || r.forts.iter().chain(&r.ports).any(|&i| i >= MAP.len())
+                || r.warships.iter().any(|w| {
+                    w.route.is_empty()
+                        || w.route.len() > 4096
+                        || w.route.iter().chain(&w.aim).any(|&i| i >= MAP.len())
+                        || !w.at.is_finite()
+                        || !w.length.is_finite()
+                })
+                || r.routes.iter().any(|t| {
+                    t.partner > N
+                        || t.path.len() < 2
+                        || t.path.len() > 4096
+                        || t.ships.len() > 256
+                        || t.path.iter().any(|&i| i >= MAP.len())
+                        || t.ships.iter().any(|d| !d.is_finite())
+                })
+        })
+    {
+        return Err(());
+    }
+    Ok(())
 }
 #[cfg(test)]
 mod tests {

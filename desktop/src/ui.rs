@@ -1307,7 +1307,7 @@ impl<'a> Ui<'a> {
             .iter()
             .enumerate()
             {
-                let by = y + 119. + i as f32 * 54.;
+                let by = y + 108. + i as f32 * 48.;
                 if i == 4 {
                     use std::sync::atomic::Ordering::Relaxed;
                     let music = crate::audio::MUSIC.load(Relaxed);
@@ -1354,6 +1354,17 @@ impl<'a> Ui<'a> {
                         _ => a.quit = true,
                     }
                 }
+            }
+            if a.client.is_none() {
+                if self.button("Save campaign", x + 32., y + 396., 217., false) {
+                    a.save_campaign(false);
+                }
+                if a.host.is_none() && self.button("Load campaign", x + 257., y + 396., 217., false) {
+                    a.load_requested = true;
+                }
+            }
+            if get_time() < a.until {
+                self.center(&a.notice, x + 253., y + 464., 16., GOLD);
             }
         } else if a.panel == 4 {
             if a.host.is_some() || a.client.is_some() {
@@ -1558,7 +1569,11 @@ impl Ui<'_> {
         ) {
             a.game.eras = !a.game.eras;
         }
-        if self.button("Start campaign", left, y + 342., 401., true)
+        if self.button("Resume campaign", left + 206., y + 342., 195., false) {
+            a.load_requested = true;
+            return;
+        }
+        if self.button("Start campaign", left, y + 342., 195., true)
             || is_key_pressed(KeyCode::Enter)
         {
             a.welcome = false;
@@ -1593,6 +1608,10 @@ impl Ui<'_> {
         if !cfg!(target_arch = "wasm32") && self.button("Quit", left + 206., y + 428., 195., false)
         {
             a.quit = true
+        }
+        if get_time() < a.until {
+            self.text(&a.notice, left, y + 498., 15., GOLD);
+            return;
         }
         self.text(
             concat!(

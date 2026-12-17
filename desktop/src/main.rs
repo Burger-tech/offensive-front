@@ -42,6 +42,7 @@ fn conf() -> macroquad::conf::Conf {
 }
 mod audio;
 mod net;
+mod save;
 mod trade;
 mod ui;
 use net::{Client, Host, PORT};
@@ -51,6 +52,7 @@ struct App {
     receipt: usize,
     partner: usize,
     welcome: bool,
+    load_requested: bool,
     highlight: Option<(usize, usize, f64)>,
     id: usize,
     host: Option<Host>,
@@ -159,7 +161,9 @@ fn mini(g: &Game) -> Vec<u8> {
 }
 impl App {
     fn new() -> Self {
-        let game = Game::desktop();
+        Self::with_game(Game::desktop())
+    }
+    fn with_game(game: Game) -> Self {
         let mut human = vec![false; N + 1];
         human[1] = true;
         let mini = Texture2D::from_rgba8(240, 150, &mini(&game));
@@ -169,6 +173,7 @@ impl App {
             receipt: 0,
             partner: 2,
             welcome: true,
+            load_requested: false,
             highlight: None,
             id: 1,
             host: None,
@@ -1404,10 +1409,14 @@ async fn main() {
             show_fps = !show_fps;
         }
 
+        if a.load_requested {
+            a = a.load_campaign();
+        }
         if a.ground.0.is_empty() {
             a.ground = world.heights.clone();
             a.game.resync = true;
             refresh = 1.;
+            elapsed = 0.;
             end = 0
         }
         a.network();
@@ -1419,11 +1428,15 @@ async fn main() {
             && a.game.winner == 0
             && (a.panel < 3 || a.panel == 8 || a.host.is_some())
         {
+            let before = a.game.steps / save::INTERVAL;
             elapsed += dt * a.speed as f32;
             let tick = 1. / TICKS_PER_SEC as f32;
             while elapsed >= tick && a.game.winner == 0 {
                 elapsed -= tick;
                 a.game.desktop_tick(&a.human)
+            }
+            if a.game.steps / save::INTERVAL != before && a.game.winner == 0 {
+                a.save_campaign(true);
             }
             a.lerp = elapsed / tick;
         } else {

@@ -2,9 +2,15 @@
 
 A territorial strategy game about growing a population, managing an economy and competing for control of the Shattered Isles.
 
-- [Play the browser edition](https://game.bergsmaservers.win/) — the same 3D Rust campaign compiled to WebAssembly, with solo campaigns and private online rooms. Use a WebGL-capable browser, mouse and keyboard. Click or press a key to enable audio. Reloading ends the campaign.
+- [Play the browser edition](https://game.bergsmaservers.win/) — the same 3D Rust campaign compiled to WebAssembly, with solo campaigns and private online rooms. Use a WebGL-capable browser, mouse and keyboard. Click or press a key to enable audio.
 - [Download for Windows](https://github.com/Burger-tech/offensive-front/releases/latest) — extract the ZIP and run `OffensiveFront.exe`.
 - [Desktop guide](desktop/README.md) — 3D campaigns, experimental eras, player-drawn roads and LAN play. Build from source on Linux or Windows with `cargo run --release --locked --manifest-path desktop/Cargo.toml`.
+
+## Campaign saves
+
+Solo campaigns autosave every three campaign minutes. Use **Escape → Save campaign** before closing the game to keep more recent progress. Choose **Resume campaign** on the welcome screen or **Escape → Load campaign** in solo play. Press **Space** to continue.
+
+Manual saves and autosaves share one checkpoint per desktop user or browser profile. Browser saves use local storage on this site; clearing site data removes them. Hosts can save manually, but guests cannot. Loading always starts a paused solo game, not a restored multiplayer room.
 
 ## Online cross-play
 

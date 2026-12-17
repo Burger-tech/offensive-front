@@ -56,11 +56,11 @@ pub struct Order {
     pub enemy: usize,
     pub budget: i64,
     #[serde(skip)]
-    border: Vec<usize>,
+    pub(crate) border: Vec<usize>,
     #[serde(skip)]
-    age: usize,
+    pub(crate) age: usize,
     #[serde(skip)]
-    fraction: f64,
+    pub(crate) fraction: f64,
 }
 /// Troops at sea. They leave the army when they embark and rejoin it on landing.
 #[derive(Serialize, serde::Deserialize, Clone)]
@@ -524,7 +524,7 @@ pub struct Realm {
     #[serde(skip)]
     pub edge: HashSet<usize>,
     #[serde(skip)]
-    carry: [i64; 4],
+    pub(crate) carry: [i64; 4],
 }
 fn accrue(value: &mut i64, rate: i64, carry: &mut i64, min: i64) {
     *carry += rate;

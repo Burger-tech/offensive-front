@@ -136,7 +136,13 @@ Only play with trusted friends. PeerJS Cloud handles signaling and WebRTC establ
 2. Other desktop players type the IPv4 address without a port and click Join match. If a firewall prompts, allow TCP 5175 on your private network only.
 3. The host returns to the map and presses Space. Only the host changes speed or pauses. Menus leave a network match running.
 
-Up to 14 people play in one match. AI controls open realms. Disconnecting returns a guest's realm to the AI. A new join takes an available realm. Closing the host ends the match. There is no save or host migration. In LAN mode anyone able to connect to the host port can join. Do not forward it to the internet.
+Up to 14 people play in one match. AI controls open realms. Disconnecting returns a guest's realm to the AI. A new join takes an available realm. Closing the host ends the match. Hosts can save manually, but there is no host migration. In LAN mode anyone able to connect to the host port can join. Do not forward it to the internet.
+
+## Campaign saves
+
+Solo play autosaves every three minutes of campaign time. **Escape → Save campaign** writes the same checkpoint immediately. **Resume campaign** on the welcome screen and **Escape → Load campaign** in solo play restore it paused. Press **Space** to continue. Hosts may save manually; guests cannot. Loading restores the host’s realm in solo play, with other seats controlled by bots. Open a new room to host again.
+
+Desktop saves use `campaign.sav` beside `settings.txt` in `%APPDATA%\OffensiveFront` on Windows or `$XDG_CONFIG_HOME/offensive-front` (default `~/.config/offensive-front`) on Linux. The browser uses the current site's local storage, not a cloud account. Clearing site data deletes the checkpoint. If storage is blocked or full, the game reports a save failure.
 
 ## Source build
 
