@@ -21,9 +21,11 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-          cache: npm
-      - run: npm ci
+      - run: rustup target add wasm32-unknown-unknown
       - run: npm run build:pages
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: node check-pages.mjs
       - uses: actions/upload-pages-artifact@v5
         with:
           path: pages-dist

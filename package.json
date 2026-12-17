@@ -5,7 +5,7 @@
   "scripts": {
     "test": "node check.mjs",
     "dev": "vite",
-    "build:pages": "vite build --mode pages --base ./ --outDir pages-dist && node pages-notices.mjs",
+    "build:pages": "node build-pages.mjs",
     "build": "npm run bake && vite build",
     "start": "vite",
     "bake": "node bake.mjs",

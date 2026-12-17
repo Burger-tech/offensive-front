@@ -264,6 +264,7 @@ dependencies = [
 name = "offensive-front-3d"
 version = "1.7.1"
 dependencies = [
+ "getrandom",
  "macroquad",
  "rand",
  "serde",

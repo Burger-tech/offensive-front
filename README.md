@@ -2,19 +2,21 @@
 
 A territorial strategy game about growing a population, managing an economy and competing for control of the Shattered Isles.
 
-- [Play the browser edition](https://burger-tech.github.io/offensive-front/) — single player against bots. This is the smaller 2D game, not a port of the entire desktop simulation.
+- [Play the browser edition](https://game.bergsmaservers.win/) — the same 3D Rust campaign compiled to WebAssembly, with single-player opponents. Use a WebGL-capable browser, mouse and keyboard. Click or press a key to enable audio. Reloading ends the campaign.
 - [Download for Windows](https://github.com/Burger-tech/offensive-front/releases/latest) — extract the ZIP and run `OffensiveFront.exe`.
 - [Desktop guide](desktop/README.md) — 3D campaigns, experimental eras, player-drawn roads and LAN play. Build from source on Linux or Windows with `cargo run --release --locked --manifest-path desktop/Cargo.toml`.
 
 ## Publishing
 
-Push to `main` to build and deploy the static game with GitHub Actions. `npm ci` and `npm run build:pages` produce `pages-dist/` with relative URLs for the GitHub project path or `game.bergsmaservers.win`. The Pages build never connects to the LAN server. For the custom domain, point the `game` CNAME at `burger-tech.github.io`, then set the domain in Settings → Pages and enable HTTPS after certificate issuance.
+Push to `main` to build and deploy the static game with GitHub Actions. Install Rust stable and Node.js, then run `rustup target add wasm32-unknown-unknown` and `npm run build:pages` to produce `pages-dist/` with relative URLs for the GitHub project path or `game.bergsmaservers.win`. The Pages build never connects to the LAN server. For the custom domain, point the `game` CNAME at `burger-tech.github.io`, then set the domain in Settings → Pages and enable HTTPS after certificate issuance.
 
 For a Windows release, update the desktop package version and lockfile, commit, and push a matching tag such as `v1.7.0`. Actions runs desktop tests, builds on Windows x64, and publishes the ZIP and SHA-256 checksum to GitHub Releases. Generated archives are not part of the Git history.
 
-## Browser edition with a local server
+For the browser smoke test, run `npm ci`, `npx playwright install chromium`, then `node check-pages.mjs` after building Pages.
 
-## Play on a trusted LAN
+## Legacy 2D browser edition with a local server
+
+### Play on a trusted LAN
 
 Run one x86-64 host. The executable contains the browser client and game server. On Windows run offensive-front.exe. On Linux run `chmod +x offensive-front-linux` and `./offensive-front-linux`. Keep its console open. If a firewall asks, allow TCP port 5173 on the private network. The server listens on all IPv4 interfaces by default. Pass an address such as `192.168.1.50:5173` as the first argument to bind just that interface.
 

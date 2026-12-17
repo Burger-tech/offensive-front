@@ -6,6 +6,20 @@ mod geography {
     include!(concat!(env!("OUT_DIR"), "/geography.rs"));
 }
 mod world;
+#[cfg(target_arch = "wasm32")]
+mod web {
+    #[link(wasm_import_module = "env")]
+    extern "C" {
+        fn front_random(ptr: *mut u8, len: usize);
+        pub fn front_frame(steps: u32, eras: bool, welcome: bool);
+        pub fn front_download();
+    }
+    fn random(buf: &mut [u8]) -> Result<(), getrandom::Error> {
+        unsafe { front_random(buf.as_mut_ptr(), buf.len()) };
+        Ok(())
+    }
+    getrandom::register_custom_getrandom!(random);
+}
 use audio::Sfx;
 use game::*;
 use macroquad::{camera::Camera, prelude::*};
@@ -989,6 +1003,18 @@ async fn main() {
     a.game.eras = std::env::var("FRONT_ERAS").is_ok();
     let font = load_ttf_font_from_bytes(include_bytes!("title.ttf")).unwrap();
     let body = load_ttf_font_from_bytes(include_bytes!("hud.ttf")).unwrap();
+    // Grow the glyph atlases before drawing. Resizing mid-frame invalidates
+    // WebGL texture handles already queued for the HUD.
+    #[cfg(target_arch = "wasm32")]
+    {
+        let chars = Font::latin_character_list();
+        for size in [28, 30, 32, 34, 36, 38, 40, 42, 44, 46] {
+            body.populate_font_cache(&chars, size);
+        }
+        for size in [32, 36, 46, 62, 72] {
+            font.populate_font_cache(&chars, size);
+        }
+    }
     let capture = std::env::var("FRONT_CAPTURE").ok();
     // Test hook: fast-forward a bot-only match so mid-game visuals can be captured.
     if let Some(days) = std::env::var("FRONT_WARP")
@@ -1318,6 +1344,10 @@ async fn main() {
                 get_screen_data().export_png(path);
                 break;
             }
+        }
+        #[cfg(target_arch = "wasm32")]
+        unsafe {
+            web::front_frame(a.game.steps as u32, a.game.eras, a.welcome);
         }
         if a.quit {
             break;

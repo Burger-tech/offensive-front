@@ -3,6 +3,7 @@
 //! (ALSA through dlopen on Linux, WinMM on Windows); without one the game stays silent.
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::{mpsc, Mutex, OnceLock};
+#[cfg(not(target_arch = "wasm32"))]
 use std::thread;
 
 const RATE: u32 = 44100;
@@ -39,6 +40,70 @@ pub fn intensity(v: f32) {
     INTENSITY.store(v.clamp(0., 1.).to_bits(), Relaxed)
 }
 
+fn drain(rx: &mpsc::Receiver<Sfx>, bank: &Bank, mixer: &mut Mixer) {
+    while let Ok(s) = rx.try_recv() {
+        let clip = bank.get(s);
+        if mixer.voices.len() < 16
+            && !mixer
+                .voices
+                .iter()
+                .any(|(v, pos)| std::sync::Arc::ptr_eq(v, &clip) && *pos < 2205)
+        {
+            mixer.voices.push((clip, 0));
+        }
+    }
+}
+#[cfg(target_arch = "wasm32")]
+mod web {
+    use super::*;
+    #[link(wasm_import_module = "env")]
+    extern "C" {
+        fn front_settings(value: i32) -> i32;
+    }
+    pub fn load() {
+        let bits = unsafe { front_settings(-1) };
+        MUSIC.store(bits & 1 != 0, Relaxed);
+        EFFECTS.store(bits & 2 != 0, Relaxed);
+    }
+    pub fn save() {
+        unsafe {
+            front_settings(MUSIC.load(Relaxed) as i32 + 2 * EFFECTS.load(Relaxed) as i32);
+        }
+    }
+    struct Output {
+        bank: Bank,
+        mixer: Mixer,
+        rx: mpsc::Receiver<Sfx>,
+        samples: [i16; 4096],
+    }
+    thread_local! {static AUDIO:std::cell::RefCell<Option<Output>>=const{std::cell::RefCell::new(None)};}
+    pub fn start() {
+        let (tx, rx) = mpsc::channel();
+        let _ = OUT.set(Mutex::new(tx));
+        AUDIO.with(|cell| {
+            *cell.borrow_mut() = Some(Output {
+                bank: Bank::new(),
+                mixer: Mixer::new(),
+                rx,
+                samples: [0; 4096],
+            })
+        });
+    }
+    // Web Audio copies each stereo block before asking for another.
+    #[no_mangle]
+    pub extern "C" fn front_audio() -> *const i16 {
+        AUDIO.with(|cell| {
+            let mut state = cell.borrow_mut();
+            let output = state.as_mut().unwrap();
+            drain(&output.rx, &output.bank, &mut output.mixer);
+            output.mixer.render(&mut output.samples);
+            output.samples.as_ptr()
+        })
+    }
+}
+#[cfg(target_arch = "wasm32")]
+pub use web::{load, save, start};
+#[cfg(not(target_arch = "wasm32"))]
 pub fn start() {
     let (tx, rx) = mpsc::channel();
     if OUT.set(Mutex::new(tx)).is_err() {
@@ -52,17 +117,7 @@ pub fn start() {
         let mut mixer = Mixer::new();
         let mut buf = vec![0i16; 1024];
         loop {
-            while let Ok(s) = rx.try_recv() {
-                let clip = bank.get(s);
-                if mixer.voices.len() < 16
-                    && !mixer
-                        .voices
-                        .iter()
-                        .any(|(v, pos)| std::sync::Arc::ptr_eq(v, &clip) && *pos < 2205)
-                {
-                    mixer.voices.push((clip, 0));
-                }
-            }
+            drain(&rx, &bank, &mut mixer);
             mixer.render(&mut buf);
             if !device(&buf) {
                 return;
@@ -526,7 +581,7 @@ mod backend {
     }
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "windows")))]
+#[cfg(not(any(target_os = "linux", target_os = "windows", target_arch = "wasm32")))]
 mod backend {
     pub fn open() -> Option<Box<dyn FnMut(&[i16]) -> bool>> {
         None
@@ -534,6 +589,7 @@ mod backend {
 }
 
 /// Persist the two toggles between sessions.
+#[cfg(not(target_arch = "wasm32"))]
 fn settings_path() -> Option<std::path::PathBuf> {
     let base = if cfg!(windows) {
         std::env::var_os("APPDATA").map(|p| std::path::PathBuf::from(p).join("OffensiveFront"))
@@ -547,6 +603,7 @@ fn settings_path() -> Option<std::path::PathBuf> {
     };
     base.map(|b| b.join("settings.txt"))
 }
+#[cfg(not(target_arch = "wasm32"))]
 pub fn load() {
     if let Some(s) = settings_path().and_then(|p| std::fs::read_to_string(p).ok()) {
         for line in s.lines() {
@@ -558,6 +615,7 @@ pub fn load() {
         }
     }
 }
+#[cfg(not(target_arch = "wasm32"))]
 pub fn save() {
     if let Some(p) = settings_path() {
         let on = |b: bool| if b { "on" } else { "off" };

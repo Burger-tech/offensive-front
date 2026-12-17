@@ -736,7 +736,9 @@ impl<'a> Ui<'a> {
             a.faster()
         }
         if self.button(
-            if a.host.is_some() || a.client.is_some() {
+            if cfg!(target_arch = "wasm32") {
+                "Guide"
+            } else if a.host.is_some() || a.client.is_some() {
                 "Online"
             } else {
                 "LAN"
@@ -746,7 +748,7 @@ impl<'a> Ui<'a> {
             77.,
             false,
         ) {
-            a.enter(4)
+            a.enter(if cfg!(target_arch = "wasm32") { 5 } else { 4 })
         }
         if self.button("Menu", w - 118., 28., 88., false) {
             a.enter(3)
@@ -1199,7 +1201,11 @@ impl<'a> Ui<'a> {
             for (i, s) in [
                 "Return to map",
                 "New solo match",
-                "LAN multiplayer",
+                if cfg!(target_arch = "wasm32") {
+                    "Windows edition + LAN"
+                } else {
+                    "LAN multiplayer"
+                },
                 "Field guide",
                 "",
                 "Quit to desktop",
@@ -1238,6 +1244,9 @@ impl<'a> Ui<'a> {
                     }
                     continue;
                 }
+                if cfg!(target_arch = "wasm32") && i == 5 {
+                    continue;
+                }
                 if self.button(s, x + 32., by, 442., i == 0) {
                     match i {
                         0 => a.panel = 0,
@@ -1246,7 +1255,7 @@ impl<'a> Ui<'a> {
                             *a = App::new();
                             a.full = full
                         }
-                        2 => a.enter(4),
+                        2 => desktop_or_lan(a),
                         3 => a.enter(5),
                         _ => a.quit = true,
                     }
@@ -1404,17 +1413,42 @@ impl Ui<'_> {
             a.welcome = false;
             a.panel = 0;
         }
-        if self.button("LAN multiplayer", left, y + 386., 401., false) {
-            a.enter(4)
+        if self.button(
+            if cfg!(target_arch = "wasm32") {
+                "Windows edition + LAN"
+            } else {
+                "LAN multiplayer"
+            },
+            left,
+            y + 386.,
+            401.,
+            false,
+        ) {
+            desktop_or_lan(a)
         }
-        if self.button("Field guide", left, y + 428., 195., false) {
+        if self.button(
+            "Field guide",
+            left,
+            y + 428.,
+            if cfg!(target_arch = "wasm32") {
+                401.
+            } else {
+                195.
+            },
+            false,
+        ) {
             a.enter(5)
         }
-        if self.button("Quit", left + 206., y + 428., 195., false) {
+        if !cfg!(target_arch = "wasm32") && self.button("Quit", left + 206., y + 428., 195., false)
+        {
             a.quit = true
         }
         self.text(
-            "Solo or local multiplayer     /     Version 1.7.1",
+            if cfg!(target_arch = "wasm32") {
+                "Browser • Single player     /     Version 1.7.1"
+            } else {
+                "Solo or local multiplayer     /     Version 1.7.1"
+            },
             left,
             y + 498.,
             15.,
@@ -2148,7 +2182,9 @@ impl Ui<'_> {
             *a = App::new();
             a.full = full
         }
-        if self.button("Quit to desktop", x + 32., y + 420., 442., false) {
+        if !cfg!(target_arch = "wasm32")
+            && self.button("Quit to desktop", x + 32., y + 420., 442., false)
+        {
             a.quit = true
         }
     }
@@ -2181,4 +2217,13 @@ fn route_line(
             }
         }
     }
+}
+
+fn desktop_or_lan(_a: &mut App) {
+    #[cfg(target_arch = "wasm32")]
+    unsafe {
+        crate::web::front_download()
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    _a.enter(4)
 }
