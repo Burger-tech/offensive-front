@@ -486,10 +486,44 @@ pub fn along(route: &[usize], d: f32) -> (f32, f32, f32, f32) {
 pub fn length(route: &[usize]) -> f32 {
     route.windows(2).map(|p| span(p[0], p[1])).sum()
 }
+pub const DAY: u64 = 20;
+pub const NAP: u64 = 180 * DAY;
+pub const GRACE: u64 = 30 * DAY;
+pub const DISTRUST: u64 = 360 * DAY;
+
+/// Directional memory, including for human seats that may revert to bot control.
+#[derive(Default, Clone, Copy, Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Relation {
+    #[serde(skip_serializing_if = "is_zero")]
+    pub goodwill: i16,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub nap_until: u64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub grace_until: u64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub betrayed_until: u64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub demand_after: u64,
+}
+// Omit zero values in the N-by-N matrix sent with every snapshot.
+fn is_zero<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+impl Relation {
+    pub fn adjust(&mut self, delta: i16) {
+        self.goodwill = (self.goodwill + delta).clamp(-100, 100);
+    }
+    pub fn opinion(&self, now: u64) -> i16 {
+        (self.goodwill - if self.betrayed_until > now { 80 } else { 0 }).max(-100)
+    }
+}
 #[derive(Serialize, serde::Deserialize)]
 pub struct Realm {
     pub area: i64,
     pub allies: u16,
+    #[serde(default)]
+    pub relations: [Relation; N + 1],
     pub gold: i64,
     pub food: i64,
     pub pop: i64,
@@ -536,6 +570,7 @@ impl Realm {
         Self {
             area: 0,
             allies: 0,
+            relations: Default::default(),
             gold: 1250,
             food: 840,
             pop: 12500,
@@ -558,6 +593,9 @@ impl Realm {
     }
     pub fn allied(&self, id: usize) -> bool {
         id <= N && self.allies & (1 << id) != 0
+    }
+    pub fn protected(&self, id: usize) -> bool {
+        id <= N && (self.allied(id) || self.relations[id].nap_until != 0)
     }
     /// Troops not yet committed to an active front.
     pub fn free(&self) -> i64 {
@@ -746,11 +784,66 @@ impl Game {
     pub fn pact(&mut self, a: usize, b: usize, active: bool) {
         for (i, j) in [(a, b), (b, a)] {
             let r = &mut self.realms[i];
+            r.relations[j].nap_until = 0;
+            r.relations[j].grace_until = 0;
             if active {
                 r.allies |= 1 << j;
                 r.waves.retain(|w| w.enemy != j)
             } else {
                 r.allies &= !(1 << j)
+            }
+        }
+    }
+    pub fn non_aggression(&mut self, a: usize, b: usize) {
+        for (i, j) in [(a, b), (b, a)] {
+            let r = &mut self.realms[i];
+            r.relations[j].nap_until = self.steps + NAP;
+            r.relations[j].grace_until = 0;
+            r.waves.retain(|w| w.enemy != j);
+        }
+    }
+    pub fn betray(&mut self, aggressor: usize, victim: usize) {
+        self.pact(aggressor, victim, false);
+        let memory = &mut self.realms[victim].relations[aggressor];
+        memory.betrayed_until = self.steps + DISTRUST;
+        memory.adjust(-40);
+    }
+    fn aggression(&mut self, id: usize, enemy: usize) {
+        if enemy != 0 && self.realms[id].relations[enemy].grace_until > self.steps {
+            self.betray(id, enemy);
+        }
+    }
+    pub fn neighbours(&self, a: usize, b: usize) -> bool {
+        self.realms[a]
+            .edge
+            .iter()
+            .any(|&i| adjacent(i).iter().any(|&j| self.tiles[j] as usize == b))
+    }
+    fn diplomacy_tick(&mut self) {
+        for a in 1..=N {
+            for b in 1..=N {
+                let m = &mut self.realms[a].relations[b];
+                if m.nap_until != 0 && m.nap_until <= self.steps {
+                    m.nap_until = 0;
+                    m.grace_until = self.steps + GRACE;
+                }
+            }
+        }
+        if self.steps % (30 * DAY) != 0 {
+            return;
+        }
+        for a in 1..=N {
+            for b in a + 1..=N {
+                if self.realms[a].area == 0 || self.realms[b].area == 0 {
+                    continue;
+                }
+                let common = (1..=N).any(|e| self.at_war(a, e) && self.at_war(b, e));
+                let friction = !self.realms[a].protected(b) && self.neighbours(a, b);
+                let delta = 6 * common as i16 + 3 * self.trading(a, b) as i16 - 3 * friction as i16;
+                for (i, j) in [(a, b), (b, a)] {
+                    let m = &mut self.realms[i].relations[j];
+                    m.adjust(delta - m.goodwill.signum());
+                }
             }
         }
     }
@@ -777,7 +870,7 @@ impl Game {
             .copied()
             .filter(|&i| {
                 let v = self.tiles[i] as usize;
-                self.islands[i] == self.islands[a] && v != id && !me.allied(v)
+                self.islands[i] == self.islands[a] && v != id && !me.protected(v)
             })
             .min_by_key(|&i| (i % W).abs_diff(a % W).pow(2) + (i / W).abs_diff(a / W).pow(2))?;
         let starts: Vec<usize> = adjacent(landing)
@@ -817,7 +910,7 @@ impl Game {
         a != b
             && a > 0
             && b > 0
-            && !self.realms[a].allied(b)
+            && !self.realms[a].protected(b)
             && (!self.trading(a, b) || self.at_war(a, b))
     }
     /// Plan the route a trade agreement with the owner of tile `a` would use:
@@ -1055,7 +1148,7 @@ impl Game {
                         m.0 != o
                             && d <= GUN_RANGE
                             && if m.1 == 2 {
-                                self.at_war(o, m.0) || self.at_war(o, m.4)
+                                !r.protected(m.0) && (self.at_war(o, m.0) || self.at_war(o, m.4))
                             } else {
                                 self.hostile_ships(o, m.0)
                             }
@@ -1160,7 +1253,8 @@ impl Game {
         let beach = *f.route.last().unwrap();
         let mut troops = f.troops;
         let held = self.tiles[beach] as usize;
-        if held != id && !self.realms[id].allied(held) {
+        if held != id && !self.realms[id].protected(held) {
+            self.aggression(id, held);
             let d = &self.realms[held];
             let density = (d.army as f64 / d.area.max(1) as f64).min(4.);
             let walls = if d.fortified(beach) { FORT_COST } else { 1. };
@@ -1192,7 +1286,7 @@ impl Game {
         r.pop += troops;
         // Press on toward the original objective when it lies on the landing island.
         let mut enemy = self.tiles[f.target] as usize;
-        if enemy == id || r.allied(enemy) || self.islands[f.target] != self.islands[beach] {
+        if enemy == id || r.protected(enemy) || self.islands[f.target] != self.islands[beach] {
             return;
         }
         // If the objective lies beyond another realm's coast, fight through the beach owner first.
@@ -1200,7 +1294,7 @@ impl Game {
             .iter()
             .any(|&j| self.tiles[j] as usize == enemy)
             && held != id
-            && !r.allied(held)
+            && !r.protected(held)
         {
             enemy = held
         }
@@ -1394,7 +1488,7 @@ impl Game {
             "attack" if a < MAP.len() && MAP[a] != 255 && (5..=95).contains(&b) => {
                 let enemy = self.tiles[a] as usize;
                 let budget = r.free() * b as i64 / 100;
-                if enemy == id || r.allied(enemy) || budget < 10 {
+                if enemy == id || r.protected(enemy) || budget < 10 {
                     return false;
                 }
                 let valid = r.edge.iter().any(|&i| {
@@ -1402,7 +1496,11 @@ impl Game {
                         && adjacent(i).iter().any(|&j| self.tiles[j] as usize == enemy)
                 });
                 if !valid {
-                    return self.embark(id, a, budget);
+                    if !self.embark(id, a, budget) {
+                        return false;
+                    }
+                    self.aggression(id, enemy);
+                    return true;
                 }
                 // Another click on the same enemy reinforces and re-aims that front.
                 let island = self.islands[a];
@@ -1427,6 +1525,7 @@ impl Game {
                 } else {
                     return false;
                 }
+                self.aggression(id, enemy);
             }
             _ => return false,
         }
@@ -1449,7 +1548,7 @@ impl Game {
     fn push(&mut self, id: usize, mut w: Order, desktop: bool, share: f64) -> Option<Order> {
         let t = w.target;
         let e = w.enemy;
-        if self.realms[id].allied(e) || (e > 0 && self.realms[e].area == 0) {
+        if self.realms[id].protected(e) || (e > 0 && self.realms[e].area == 0) {
             return None;
         }
         // Re-aim toward the target as the frontier moves. Avoid spreading an assault across an entire continent.
@@ -1664,7 +1763,7 @@ impl Game {
             let Some(threat) = adjacent(i)
                 .iter()
                 .map(|&j| self.tiles[j] as usize)
-                .filter(|&v| v > 0 && v != 255 && v != id && !r.allied(v))
+                .filter(|&v| v > 0 && v != 255 && v != id && !r.protected(v))
                 .map(|v| self.realms[v].army)
                 .max()
             else {
@@ -1698,7 +1797,7 @@ impl Game {
         }
         let stranded = r.edge.iter().all(|&i| {
             adjacent(i).iter().all(|&j| {
-                water(j) || self.tiles[j] as usize == id || r.allied(self.tiles[j] as usize)
+                water(j) || self.tiles[j] as usize == id || r.protected(self.tiles[j] as usize)
             })
         });
         if !(stranded && rng.gen_bool(0.5)) && !rng.gen_bool([0.015, 0.03, 0.05][mode]) {
@@ -1709,7 +1808,7 @@ impl Game {
         for _ in 0..40 {
             let i = self.beaches[rng.gen_range(0..self.beaches.len())];
             let v = self.tiles[i] as usize;
-            if water(i) || v == id || r.allied(v) || !coastal(i) {
+            if water(i) || v == id || r.protected(v) || !coastal(i) {
                 continue;
             }
             let distance = ((i % W).abs_diff(home % W) + (i / W).abs_diff(home / W)) as i64;
@@ -1731,6 +1830,7 @@ impl Game {
     }
     fn simulate(&mut self, human: &[bool], compound: bool) {
         self.steps += 1;
+        self.diplomacy_tick();
         let era = self.era();
         let mut rng = rand::thread_rng();
         for id in 1..=N {
@@ -1763,7 +1863,7 @@ impl Game {
                         for j in adjacent(i) {
                             if self.tiles[j] != 255
                                 && self.tiles[j] as usize != id
-                                && !r.allied(self.tiles[j] as usize)
+                                && !r.protected(self.tiles[j] as usize)
                             {
                                 options.push(j)
                             }
@@ -1841,6 +1941,33 @@ impl Game {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn friction_and_common_enemies_shift_opinion() {
+        let mut g = Game::new();
+        let t = g.realms[1]
+            .edge
+            .iter()
+            .flat_map(|&i| adjacent(i))
+            .find(|&j| g.tiles[j] == 0)
+            .unwrap();
+        g.tiles[t] = 2;
+        g.steps = 30 * DAY;
+        g.diplomacy_tick();
+        assert_eq!(g.realms[2].relations[1].goodwill, -3);
+        for id in [1, 2] {
+            g.realms[id].waves.push(Order {
+                target: CAPITALS[2],
+                enemy: 3,
+                budget: 100,
+                border: vec![],
+                age: 0,
+                fraction: 0.,
+            });
+        }
+        g.steps += 30 * DAY;
+        g.diplomacy_tick();
+        assert!(g.realms[2].relations[1].goodwill > 0);
+    }
     #[test]
     fn controls_and_territory() {
         let mut game = Game::new();

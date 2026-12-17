@@ -706,8 +706,8 @@ impl<'a> Ui<'a> {
                         ))
                     }
                     v.extend(ford);
-                    if me.allied(owner) {
-                        v.push(("Allied   •   dissolve the pact to attack".into(), GOLD))
+                    if me.protected(owner) {
+                        v.push(("Pact   •   dissolve in Diplomacy to attack".into(), GOLD))
                     } else {
                         let odds = commit as f32 / o.army.max(1) as f32;
                         let (word, c) = if odds > 1.2 {
@@ -1880,44 +1880,65 @@ impl Ui<'_> {
         );
         self.center(
             &format!(
-                "Partner reserves   •   {} food   /   {} gold",
-                other.food, other.gold
+                "{} food   /   {} gold   /   {} troops   •   Opinion {:+}",
+                other.food,
+                other.gold,
+                other.army,
+                other.relations[a.id].opinion(a.game.steps)
             ),
             x + 229.,
-            top + 127.,
+            top + 108.,
             17.,
             WHITE,
         );
         let buy = crate::trade::quote(other, true);
         let sell = crate::trade::quote(other, false);
+        let allied = other.allied(a.id);
+        let relation = other.relations[a.id];
+        let days = |until: u64| until.saturating_sub(a.game.steps).div_ceil(DAY);
+        let status = if allied {
+            "Allied • mutual attacks blocked".to_string()
+        } else if relation.nap_until != 0 {
+            format!("Non-aggression • {} days left", days(relation.nap_until))
+        } else if relation.grace_until > a.game.steps {
+            format!(
+                "Attacking now is betrayal • {} days left",
+                days(relation.grace_until)
+            )
+        } else {
+            "No pact".to_string()
+        };
+        let note = if relation.betrayed_until > a.game.steps {
+            format!("Distrust: {}d", days(relation.betrayed_until))
+        } else if relation.demand_after > a.game.steps {
+            format!("Tribute: {}d", days(relation.demand_after))
+        } else {
+            String::new()
+        };
         self.center(
-            if a.human[id] {
-                "Player trades require approval."
-            } else {
-                "Bots keep at least 200 food and 200 gold in reserve."
-            },
+            &format!("{status}  {note}"),
             x + 229.,
-            top + 157.,
+            top + 132.,
             16.,
-            FAINT,
+            GOLD,
         );
         let outgoing = a.market.pending.iter().find(|o| o.from == a.id).copied();
         if let Some(o) = outgoing {
             self.text(
                 &format!("Waiting for {}", NAMES[o.to]),
                 x,
-                top + 209.,
+                top + 173.,
                 18.,
                 GOLD,
             );
-            if self.button("Withdraw", x + 300., top + 181., 158., false) {
+            if self.button("Withdraw", x + 300., top + 145., 158., false) {
                 a.order("cancel", o.serial, 0)
             }
         } else {
             if self.button(
                 &format!("Buy 500 for {buy} gold"),
                 x,
-                top + 181.,
+                top + 145.,
                 224.,
                 true,
             ) {
@@ -1926,52 +1947,73 @@ impl Ui<'_> {
             if self.button(
                 &format!("Sell 500 for {sell} gold"),
                 x + 234.,
-                top + 181.,
+                top + 145.,
                 224.,
                 false,
             ) {
                 a.order("export", id, sell as usize)
             }
         }
-        let allied = a.game.realms[a.id].allied(id);
+        let nap = relation.nap_until != 0;
         if self.button(
             if allied {
-                "Dissolve alliance"
+                "Break alliance"
             } else {
                 "Propose alliance"
             },
             x,
-            top + 235.,
+            top + 190.,
             224.,
             false,
         ) {
-            a.order(if allied { "dissolve" } else { "ally" }, id, 0)
+            a.order(if allied { "dissolve" } else { "ally" }, id, 0);
         }
-        self.text(
-            if allied {
-                "Allied • attacks blocked"
-            } else {
-                "Pact blocks mutual attacks"
-            },
-            x + 236.,
-            top + 259.,
-            15.,
-            if allied { GOLD } else { FAINT },
-        );
-        let top = top + 58.;
-        draw_line(x, top + 229., x + 458., top + 229., 1., rgb(0x425e6d));
+        if !allied {
+            if self.button(
+                if nap {
+                    "Renew"
+                } else {
+                    "Non-aggression • 180d"
+                },
+                x + 234.,
+                top + 190.,
+                if nap { 107. } else { 224. },
+                false,
+            ) {
+                a.order("nap", id, 0);
+            }
+            if nap && self.button("Break", x + 351., top + 190., 107., false) {
+                a.order("dissolve", id, 0);
+            }
+        }
+        if self.button("Gift 200 gold", x, top + 235., 224., false) {
+            a.order("gift", id, 0);
+        }
+        if self.button("Demand 200 gold", x + 234., top + 235., 224., false) {
+            a.order("tribute", id, 0);
+        }
+        draw_line(x, top + 285., x + 458., top + 285., 1., rgb(0x425e6d));
+        let top = top + 40.;
         let mut incoming = a.market.pending.iter().filter(|o| o.to == a.id);
         if let Some(o) = incoming.next().copied() {
             self.text(
-                &if o.alliance {
-                    format!("{} proposes an alliance", NAMES[o.from])
-                } else {
-                    format!(
+                &match o.kind {
+                    crate::trade::Kind::Alliance => {
+                        format!("{} proposes an alliance", NAMES[o.from])
+                    }
+                    crate::trade::Kind::Nap => {
+                        format!("{} proposes 180 days of non-aggression", NAMES[o.from])
+                    }
+                    crate::trade::Kind::Gift => format!("{} offers you 200 gold", NAMES[o.from]),
+                    crate::trade::Kind::Tribute => {
+                        format!("{} demands 200 gold from you", NAMES[o.from])
+                    }
+                    crate::trade::Kind::Food => format!(
                         "{} wants to {} 500 food for {} gold",
                         NAMES[o.from],
                         if o.importing { "buy" } else { "sell" },
                         o.price
-                    )
+                    ),
                 },
                 x,
                 top + 279.,
@@ -1998,7 +2040,7 @@ impl Ui<'_> {
         } else {
             self.center("No incoming offers", x + 229., top + 299., 18., FAINT);
             self.center(
-                "Two allies maximum. Allies have gold labels.",
+                "Two allies max. Breaking a pact damages trust.",
                 x + 229.,
                 top + 334.,
                 16.,

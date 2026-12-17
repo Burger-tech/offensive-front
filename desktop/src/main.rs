@@ -80,6 +80,7 @@ struct App {
     areas: Vec<i64>,
     threats: u16,
     pacts: u16,
+    betrayals: [[u64; N + 1]; N + 1],
     /// Rendered camera, easing toward focus/distance/yaw/tilt.
     view: (Vec3, f32, f32, f32),
     /// Territory share of every realm, sampled every five days.
@@ -198,6 +199,7 @@ impl App {
             areas: vec![],
             threats: 0,
             pacts: 0,
+            betrayals: Default::default(),
             view: (coord(CAPITALS[0]), 235., 0., 0.72),
             history: vec![],
             peak_army: 0,
@@ -258,6 +260,19 @@ impl App {
             .collect();
         if self.areas.len() == areas.len() {
             let mut out = vec![];
+            for (victim, r) in g.realms.iter().enumerate().skip(1) {
+                for (actor, m) in r.relations.iter().enumerate().skip(1) {
+                    if m.betrayed_until > self.betrayals[victim][actor]
+                        && m.betrayed_until > g.steps
+                    {
+                        out.push((
+                            format!("{} betrayed {}", NAMES[actor], NAMES[victim]),
+                            rgb(0xff6a5a),
+                            Some(Sfx::Alarm),
+                        ));
+                    }
+                }
+            }
             for (launched, beach) in &self.sailing {
                 if !sailing.iter().any(|s| s.0 == *launched) && self.game.realms[self.id].area > 0 {
                     out.push(if g.tiles[*beach] as usize == self.id {
@@ -379,6 +394,9 @@ impl App {
             me.prizes.0,
             me.routes.iter().map(|r| r.partner).collect(),
         );
+        for (i, r) in self.game.realms.iter().enumerate() {
+            self.betrayals[i] = r.relations.map(|m| m.betrayed_until);
+        }
         self.areas = areas;
         self.sailing = sailing;
         self.threats = threats;
@@ -1060,8 +1078,8 @@ impl App {
                     self.say("Select land outside your border");
                     return;
                 }
-                if self.game.realms[self.id].allied(self.game.tiles[i] as usize) {
-                    self.say("Allied nation • dissolve the pact in Diplomacy first");
+                if self.game.realms[self.id].protected(self.game.tiles[i] as usize) {
+                    self.say("Protected nation • dissolve the pact in Diplomacy first");
                     return;
                 }
                 self.order("attack", i, self.force);

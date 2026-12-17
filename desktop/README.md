@@ -122,7 +122,11 @@ Forts, ports, trade routes you draw yourself, a world food market, warships and 
 
 Press 4 and open Diplomacy, then use the arrows to select another nation. Buy or sell 500 food at the displayed price. Bots trade immediately if they have enough reserves. Players can accept or decline offers. A pending offer can be withdrawn and expires after 120 game days. Trade moves actual stocks between nations.
 
-Propose an alliance to block mutual attacks. Bots can refuse if you have less than one third of their troop count. Human allies must agree. You may have two allies, shown with gold labels. Either nation can dissolve a pact. Allies do not share victory.
+An **alliance** blocks mutual attacks indefinitely. You can have two allies (gold labels); allies do not share victory. **Non-aggression** blocks mutual attacks for 180 game days without using an ally slot. Renew to reset the timer to 180 days, or upgrade to an alliance. Either agreement stops active fronts. Breaking either, or attacking within 30 days after expiry, is announced as betrayal and damages trust for at least 360 days.
+
+**Gift** offers 200 gold. **Demand** asks a weaker land neighbour for 200 gold. A paid demand hurts relations and starts a 180-day cooldown. Bots consider your troop advantage and their opinion of you, keeping 200 gold in reserve. Other players can accept or decline gifts, demands and treaties; resources and eligibility are checked again at acceptance.
+
+The panel shows the partner’s opinion of you (−100 to +100) and treaty timers. Food deals, trade routes, gifts and common enemies improve opinion; unprotected borders cause friction. Bots weigh both opinion and relative army size when considering treaties, with a lower bar for non-aggression. Human decisions are always their own.
 
 ## Play together
 
