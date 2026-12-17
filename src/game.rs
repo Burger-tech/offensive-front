@@ -2309,3 +2309,7 @@ mod campaign_tests {
         assert_eq!(g.tiles[b], 2);
     }
 }
+
+#[cfg(test)]
+#[path = "game_rules_tests.rs"]
+mod game_rules_tests;
