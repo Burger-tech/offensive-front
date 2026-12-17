@@ -136,7 +136,9 @@ Only play with trusted friends. PeerJS Cloud handles signaling and WebRTC establ
 2. Other desktop players type the IPv4 address without a port and click Join match. If a firewall prompts, allow TCP 5175 on your private network only.
 3. The host returns to the map and presses Space. Only the host changes speed or pauses. Menus leave a network match running.
 
-Up to 14 people play in one match. AI controls open realms. Disconnecting returns a guest's realm to the AI. A new join takes an available realm. Closing the host ends the match. There is no save or host migration. In LAN mode anyone able to connect to the host port can join. Do not forward it to the internet.
+Up to 14 people play in one match. AI controls open realms. On both LAN and online rooms, AI plays a disconnected guest’s nation while the host holds it for 30 seconds. Choose **Join match** again with the same address or code, without quitting the app (browser: use the same tab). Updated host and guest builds are required. Older guests can still join open seats. Closing a LAN host ends the match. In LAN mode anyone able to connect to the host port can join. Do not forward it to the internet.
+
+**Online host recovery:** A broken connection can also mean only one guest lost connectivity. Check with the host first. If the host is still playing, rejoin normally. Otherwise the lowest-numbered connected guest on an updated build can select **Recover as host** to reopen the same code, paused at the latest received state. Retry if PeerJS has not yet released the code. Other guests must manually rejoin within 30 seconds of reopening to reclaim their seats. The new host presses Space to resume. There is no automatic migration or disk save: recovery requires signaling and the designated guest’s running game. Recent unreceived orders and partial simulation progress between snapshots may be lost.
 
 ## Source build
 

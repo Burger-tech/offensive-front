@@ -35,11 +35,19 @@ async function player(invite) {
   });
   // Observe the guest's authoritative snapshot without modifying the wire protocol.
   await page.route('**/game.js', async route => route.fulfill({contentType:"application/javascript",body:`
+    const size = importObject.env.room_size;
+    importObject.env.room_size = id => {
+      const n = size(id);
+      if (id === 1 && n < 0) window.lost = true;
+      return n;
+    };
     const read = importObject.env.room_read;
     importObject.env.room_read = (...args) => {
       read(...args);
       if (args[0] !== 1) return;
       const state = JSON.parse(new TextDecoder().decode(new Uint8Array(wasm_memory.buffer,args[1],args[2])));
+      window.seat = state.seat;
+      window.backup = !!state.recovery;
       window.farm = state.realms[2].build[0];
       window.beacon = state.market.beacons?.[2];
     };
@@ -107,6 +115,23 @@ try {
     await guest.waitForFunction(() => Number(document.querySelector('canvas').dataset.steps) > 5);
     console.log('Guest clock advanced with host');
     await buildFarm(guest);
+    if (!live) {
+      assert.equal(await guest.evaluate(() => window.backup), true);
+      await guest.evaluate(() => importObject.env.room_close(1));
+      await guest.waitForFunction(() => window.lost);
+      await guest.evaluate(() => { window.lost = false; window.seat = window.farm = null; });
+      await guest.keyboard.press('Enter');
+      await guest.waitForFunction(() => window.seat === 2 && window.farm === 2 && window.backup);
+      console.log('Guest reclaimed the same nation and farm');
+      await host.close();
+      await guest.waitForFunction(() => window.lost);
+      await guest.mouse.click(550,282);
+      await guest.waitForFunction(() => importObject.env.room_status() === 1);
+      const newcomer = await player(invite);
+      await newcomer.keyboard.press('Enter');
+      await newcomer.waitForFunction(() => window.seat === 1 && window.farm === 2);
+      console.log('Elected guest recovered the snapshot and original room code');
+    }
   }
   assert.deepEqual(errors, []);
   console.log('Host accepted guest farm and returned the updated realm');

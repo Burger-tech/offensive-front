@@ -55,6 +55,7 @@ struct App {
     id: usize,
     host: Option<Host>,
     client: Option<Client>,
+    recovery: Option<(String, net::Recovery)>,
     human: Vec<bool>,
     addr: String,
     paused: bool,
@@ -173,6 +174,7 @@ impl App {
             id: 1,
             host: None,
             client: None,
+            recovery: None,
             human,
             addr: "".into(),
             paused: true,
@@ -418,6 +420,7 @@ impl App {
         };
         match connection {
             Ok(h) => {
+                self.recovery = None;
                 self.host = Some(h);
                 self.welcome = false;
                 self.paused = true;
@@ -427,6 +430,19 @@ impl App {
             } else {
                 "TCP port 5175 is already in use"
             }),
+        }
+    }
+    // A lost data channel alone does not prove the host is gone. Let the
+    // nominated guest confirm before asking PeerJS for the same exclusive ID.
+    fn recover(&mut self) {
+        if let Some((code, _)) = &self.recovery {
+            match Host::reopen(code.clone()) {
+                Ok(h) => {
+                    self.host = Some(h);
+                    self.paused = true;
+                }
+                Err(_) => self.say("Cannot reopen room. Try again."),
+            }
         }
     }
     fn join(&mut self) {
@@ -749,16 +765,27 @@ impl App {
     fn network(&mut self) {
         if self.host.as_ref().is_some_and(|h| h.status() < 0) {
             self.host = None;
-            self.human[2..].fill(false);
+            self.human.fill(false);
+            self.human[self.id] = true;
+            self.paused = true;
             self.enter(4);
-            self.say("Room service unavailable. Try hosting again.");
+            self.say("Room busy or unavailable. Retry or rejoin.");
         }
         if let Some(h) = &mut self.host {
+            if h.status() == 1 {
+                if let Some((_, seats)) = self.recovery.take() {
+                    h.restore(seats);
+                }
+            }
             h.poll(&mut self.game, &mut self.human, &mut self.market)
         }
         while let Some(c) = &self.client {
             match c.receive() {
                 Ok(Some(s)) => {
+                    self.recovery = s
+                        .recovery
+                        .filter(|_| !self.addr.contains('.'))
+                        .map(|r| (self.addr.clone(), r));
                     if s.fresh {
                         if !cfg!(target_arch = "wasm32") {
                             self.game = Game::desktop();
@@ -809,9 +836,18 @@ impl App {
                 }
                 Ok(None) => break,
                 Err(_) => {
-                    *self = Self::new();
+                    self.client = None;
+                    if self.recovery.is_some() {
+                        self.human.fill(false);
+                        self.human[self.id] = true;
+                        self.paused = true;
+                    } else {
+                        let addr = self.addr.clone();
+                        *self = Self::new();
+                        self.addr = addr;
+                    }
                     self.enter(4);
-                    self.say("Room unavailable, disconnected or full");
+                    self.say("Disconnected. Rejoin to reclaim your nation.");
                     break;
                 }
             }
