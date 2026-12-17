@@ -7,6 +7,7 @@ uniform sampler2D Texture;
 uniform sampler2D Shadows;
 uniform sampler2D Heat;
 uniform float clock;
+uniform float fast;
 uniform vec3 eye;
 vec3 sunDir(float time){
  float a=time*.016-.85;
@@ -51,6 +52,13 @@ void main(){
  // Beyond the mesh patches the atlas still shows relief, borders and rivers.
  if(point.y<0. && mask.a<.5){
   vec2 p=point.xz;
+  if(fast>.5 || dist>1800.){
+   // Distant water needs moving highlights, not three full wave-height samples.
+   float wave=sin(dot(p,vec2(.07,.04))+clock*1.3)+sin(dot(p,vec2(-.05,.08))+clock);
+   color=mix(vec3(.13,.74,.7),vec3(.016,.15,.31),smoothstep(0.,45.,depth));
+   color+=vec3(.03,.05,.07)*(1.+wave*.45);
+   color+=vec3(.55,.67,.7)*(1.-smoothstep(.5,4.,depth+wave));
+  }else{
   // Layered swell and chop; normals come from finite differences of this height field.
   float e=.45;
   float h0=sea(p),hx=sea(p+vec2(e,0.)),hz=sea(p+vec2(0.,e));
@@ -90,6 +98,7 @@ void main(){
   float lap=1.-smoothstep(0.,1.1+.7*sin(clock*1.25+wob*1.6),depth);
   float foam=max(bands*.8,lap)*(.55+.45*f(p*1.4+vec2(clock*.45,0.)));
   color=mix(color,vec3(.93,.97,1.),clamp(foam,0.,1.)*.9);
+  }
   }else{
   if(point.y<0.){
    float h=(mask.a-.5)*85.;
@@ -110,7 +119,7 @@ void main(){
    edge=differs(owner,uv+vec2(d.x,0.))+differs(owner,uv-vec2(d.x,0.))+differs(owner,uv+vec2(0.,d.y))+differs(owner,uv-vec2(0.,d.y));
    // Fill is stronger near the frontier and calmer in the interior.
    float near=0.;
-   for(int k=1;k<=3;k++){
+   if(fast<.5) for(int k=1;k<=3;k++){
     float s=float(k)*2.5;
     near+=differs(owner,uv+vec2(d.x,d.y)*s)+differs(owner,uv+vec2(-d.x,d.y)*s)+differs(owner,uv+vec2(d.x,-d.y)*s)+differs(owner,uv-vec2(d.x,d.y)*s);
    }
@@ -140,12 +149,12 @@ void main(){
   }
   vec2 local=(point.xz-origin)/768.;
   float road=texture2D(Detail,local).a;
-  if(road>.1){
+  if(road>.1 && min(local.x,local.y)>0. && max(local.x,local.y)<1.){
    vec3 stone=mix(vec3(.34,.24,.16),vec3(.86,.69,.43),smoothstep(.4,.9,road));
    color=mix(color,illuminate(stone,sunDir(clock)),.94);
   }
   color*=1.-sh.r*.59;
-  color*=.965+.07*f(point.xz*1.9);
+  if(fast<.5) color*=.965+.07*f(point.xz*1.9);
   float heat=texture2D(Heat,uv).r;
   if(heat>.01){
    float flicker=.75+.25*sin(clock*11.+f(point.xz*.6)*9.);
@@ -153,8 +162,10 @@ void main(){
    color+=vec3(.55,.18,.03)*heat*heat*flicker;
   }
  }
+ if(fast<.5){
  float cloud=f(point.xz*.002+vec2(clock*.013,0.))+.3*f(point.xz*.004);
  color*=1.-.17*smoothstep(.73,1.14,cloud);
+ }
  // Aerial perspective: distant land turns blue-grey, then fades into the horizon.
  vec3 haze=vec3(.56,.72,.84);
  color=mix(color,haze,smoothstep(900.,10500.,dist)*.42);

@@ -1,9 +1,12 @@
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import assert from 'node:assert/strict';
 
 // Relay only signaling locally. Both browsers use real WebRTC and the packaged WASM.
-const live = process.env.FRONT_LIVE_ROOMS === '1';
+const crossplay = process.env.FRONT_CROSSPLAY === '1';
+const live = crossplay || process.env.FRONT_LIVE_ROOMS === '1';
 const clients = new Map();
 const errors = [];
 const browser = await chromium.launch({executablePath:process.env.CHROMIUM_PATH, args:['--enable-unsafe-swiftshader','--use-angle=swiftshader','--disable-background-timer-throttling','--disable-renderer-backgrounding']});
@@ -38,6 +41,7 @@ async function player(invite) {
       if (args[0] !== 1) return;
       const state = JSON.parse(new TextDecoder().decode(new Uint8Array(wasm_memory.buffer,args[1],args[2])));
       window.farm = state.realms[2].build[0];
+      window.beacon = state.market.beacons?.[2];
     };
     ${await readFile("pages-dist/game.js", "utf8")} `}));
   await page.goto(invite || 'https://game.test/');
@@ -45,6 +49,24 @@ async function player(invite) {
   if (!invite) await page.mouse.click(300,520);
   await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
   return page;
+}
+function desktop(code) {
+  const env = {...process.env};
+  if (code) env.FRONT_TEST_JOIN = code;
+  else delete env.FRONT_TEST_JOIN;
+  const child = spawn('cargo', ['test','--locked','--release','--manifest-path','desktop/Cargo.toml','net::tests::browser_peer','--','--ignored','--nocapture'], {env,stdio:['ignore','pipe','inherit']});
+  const exit = once(child, 'exit').then(([status]) => assert.equal(status, 0));
+  return {child, exit};
+}
+async function buildFarm(guest) {
+  await guest.keyboard.down('Control');
+  await guest.mouse.click(693,395);
+  await guest.waitForFunction(() => window.beacon?.[1] > 0);
+  await guest.keyboard.up('Control');
+  await guest.mouse.click(488,688);
+  await guest.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+  await guest.mouse.click(776,281);
+  await guest.waitForFunction(() => window.farm === 2);
 }
 try {
   const host = await player();
@@ -56,19 +78,36 @@ try {
   await host.waitForFunction(() => !!window.invitation);
   const invite = await host.evaluate(() => window.invitation);
   assert.match(invite,/^https:\/\/game\.test\/#join=\d{12}$/);
-  const guest = await player(invite);
-  if (!live) assert.equal(clients.size,1);
-  await guest.keyboard.press('Enter');
-  await guest.waitForFunction(() => window.farm === 1, null, {timeout:60000});
-  await host.mouse.click(550,580);
-  await host.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
-  await host.keyboard.press('Space');
-  await guest.waitForFunction(() => Number(document.querySelector('canvas').dataset.steps) > 5);
-  console.log('Guest clock advanced with host');
-  await guest.mouse.click(488,688);
-  await guest.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
-  await guest.mouse.click(776,281);
-  await guest.waitForFunction(() => window.farm === 2);
+  if (crossplay) {
+    await desktop(invite.split('=')[1]).exit;
+    console.log('Desktop guest built a farm on the browser host');
+    await host.close();
+    const {child, exit} = desktop();
+    let output = '';
+    for await (const data of child.stdout) {
+      output += data;
+      const code = output.match(/READY (\d{12})/);
+      if (!code) continue;
+      const guest = await player('https://game.test/#join=' + code[1]);
+      await guest.keyboard.press('Enter');
+      await guest.waitForFunction(() => window.farm === 1);
+      await buildFarm(guest);
+      console.log('Browser guest built a farm on the desktop host');
+      output = '';
+    }
+    await exit;
+  } else {
+    const guest = await player(invite);
+    if (!live) assert.equal(clients.size,1);
+    await guest.keyboard.press('Enter');
+    await guest.waitForFunction(() => window.farm === 1, null, {timeout:60000});
+    await host.mouse.click(550,580);
+    await host.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+    await host.keyboard.press('Space');
+    await guest.waitForFunction(() => Number(document.querySelector('canvas').dataset.steps) > 5);
+    console.log('Guest clock advanced with host');
+    await buildFarm(guest);
+  }
   assert.deepEqual(errors, []);
   console.log('Host accepted guest farm and returned the updated realm');
 } finally {await browser.close();}

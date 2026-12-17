@@ -101,7 +101,7 @@
     room_start(code) {
       try { return start(code); } catch { stop(current); return 0; }
     },
-    room_status() { return current.closed ? -1 : Number(current.peer.open); },
+    room_status() { return !current ? 0 : current.closed ? -1 : Number(current.peer.open); },
     room_accept() {
       for (const [id, link] of current.links) {
         if (!link.accepted && link.conn.open) {

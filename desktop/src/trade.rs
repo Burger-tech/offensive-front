@@ -22,6 +22,9 @@ impl Offer {
 }
 #[derive(Serialize, Deserialize, Default)]
 pub struct Exchange {
+    /// One public rally point per seat. Expiration follows the shared campaign clock.
+    #[serde(default)]
+    pub beacons: [Option<(usize, u64)>; N + 1],
     pub pending: Vec<Offer>,
     pub receipt: [(usize, String); N + 1],
     serial: usize,
@@ -162,6 +165,10 @@ impl Exchange {
             return serde_json::from_str::<Vec<usize>>(points).is_ok_and(|p| g.build_road(id, p));
         }
         match key {
+            "beacon" if a < MAP.len() => {
+                self.beacons[id] = Some((a, g.steps + 12 * TICKS_PER_SEC));
+                true
+            }
             "buy" | "sell" => {
                 let lots = a.clamp(1, 10) as i64;
                 let r = &mut g.realms[id];

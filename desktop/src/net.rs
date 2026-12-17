@@ -1,13 +1,13 @@
 // The desktop host owns the simulation. A guest only sends orders for its assigned seat.
 use crate::{game::*, trade::Exchange};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+
 use std::{io, sync::mpsc};
 #[cfg(not(target_arch = "wasm32"))]
 use std::{
     io::{Read, Write},
     net::{Shutdown, SocketAddr, TcpListener, TcpStream, UdpSocket},
-    sync::mpsc::{Receiver, SyncSender},
+    sync::mpsc::Receiver,
     thread,
     time::Duration,
 };
@@ -33,14 +33,17 @@ pub struct State {
 }
 #[cfg(not(target_arch = "wasm32"))]
 struct Wire {
-    tx: SyncSender<Vec<u8>>,
+    tx: tokio::sync::mpsc::Sender<Vec<u8>>,
     rx: Receiver<Vec<u8>>,
-    control: TcpStream,
+    control: Option<TcpStream>,
+    _online: Option<online::Session>,
 }
 #[cfg(not(target_arch = "wasm32"))]
 impl Drop for Wire {
     fn drop(&mut self) {
-        let _ = self.control.shutdown(Shutdown::Both);
+        if let Some(socket) = &self.control {
+            let _ = socket.shutdown(Shutdown::Both);
+        }
     }
 }
 #[cfg(not(target_arch = "wasm32"))]
@@ -55,7 +58,7 @@ impl Wire {
         let mut input = socket.try_clone()?;
         let mut output = socket.try_clone()?;
         let (incoming, rx) = mpsc::sync_channel(64);
-        let (tx, outgoing) = mpsc::sync_channel::<Vec<u8>>(64);
+        let (tx, mut outgoing) = tokio::sync::mpsc::channel::<Vec<u8>>(64);
         thread::spawn(move || {
             let mut length = [0; 4];
             while input.read_exact(&mut length).is_ok() {
@@ -70,7 +73,7 @@ impl Wire {
             }
         });
         thread::spawn(move || {
-            for data in outgoing {
+            while let Some(data) = outgoing.blocking_recv() {
                 if output
                     .write_all(&(data.len() as u32).to_be_bytes())
                     .and_then(|_| output.write_all(&data))
@@ -83,13 +86,17 @@ impl Wire {
         Ok(Self {
             tx,
             rx,
-            control: socket,
+            control: Some(socket),
+            _online: None,
         })
     }
 }
 #[cfg(not(target_arch = "wasm32"))]
 impl Wire {
     fn receive(&self) -> Result<Vec<u8>, mpsc::TryRecvError> {
+        if self.tx.is_closed() {
+            return Err(mpsc::TryRecvError::Disconnected);
+        }
         self.rx.try_recv()
     }
     fn send(&self, data: Vec<u8>) -> bool {
@@ -101,6 +108,9 @@ impl Wire {
 mod rtc;
 #[cfg(target_arch = "wasm32")]
 use rtc::Wire;
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "online.rs"]
+mod online;
 struct Guest {
     wire: Wire,
     fresh: bool,
@@ -108,7 +118,9 @@ struct Guest {
 }
 pub struct Host {
     #[cfg(not(target_arch = "wasm32"))]
-    listener: TcpListener,
+    listener: Option<TcpListener>,
+    #[cfg(not(target_arch = "wasm32"))]
+    online: Option<online::Session>,
     guests: Vec<Option<Guest>>,
     pub address: String,
 }
@@ -125,18 +137,22 @@ impl Host {
             .map(|a| a.ip().to_string())
             .unwrap_or("Use LAN IP".into());
         Ok(Self {
-            listener,
+            listener: Some(listener),
+            online: None,
             guests: (0..=N).map(|_| None).collect(),
             address,
         })
     }
     pub fn poll(&mut self, g: &mut Game, human: &mut [bool], market: &mut Exchange) {
         #[cfg(not(target_arch = "wasm32"))]
-        let incoming = self
-            .listener
-            .accept()
-            .ok()
-            .and_then(|(s, _)| Wire::open(s, 4096).ok());
+        let incoming = if let Some(room) = &self.online {
+            room.incoming.try_recv().ok()
+        } else {
+            self.listener
+                .as_ref()
+                .and_then(|l| l.accept().ok())
+                .and_then(|(s, _)| Wire::open(s, 4096).ok())
+        };
         #[cfg(target_arch = "wasm32")]
         let incoming = Wire::accept();
         if let Some(wire) = incoming {
@@ -181,7 +197,41 @@ impl Host {
                     None
                 };
                 let tiles: &[usize] = if full { &[] } else { &g.delta };
-                let state = json!({"market":market,"difficulty":g.difficulty,"eras":g.eras,"seat":i,"realms":g.realms,"steps":g.steps,"winner":g.winner,"paused":paused,"speed":speed,"humans":human,"tiles":tiles,"runs":runs,"fresh":peer.fresh,"rejected":peer.rejected});
+                // Serialize directly from borrowed state: a large resync must not
+                // construct an intermediate JSON tree for each connected player.
+                #[derive(Serialize)]
+                struct Snapshot<'a> {
+                    market: &'a Exchange,
+                    difficulty: usize,
+                    eras: bool,
+                    seat: usize,
+                    realms: &'a [Realm],
+                    steps: u64,
+                    winner: usize,
+                    paused: bool,
+                    speed: usize,
+                    humans: &'a [bool],
+                    tiles: &'a [usize],
+                    runs: Option<&'a [(usize, usize)]>,
+                    fresh: bool,
+                    rejected: bool,
+                }
+                let state = Snapshot {
+                    market,
+                    difficulty: g.difficulty,
+                    eras: g.eras,
+                    seat: i,
+                    realms: &g.realms,
+                    steps: g.steps,
+                    winner: g.winner,
+                    paused,
+                    speed,
+                    humans: human,
+                    tiles,
+                    runs,
+                    fresh: peer.fresh,
+                    rejected: peer.rejected,
+                };
                 peer.fresh = false;
                 peer.rejected = false;
                 if !peer.wire.send(serde_json::to_vec(&state).unwrap()) {
@@ -283,6 +333,50 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // Explicit opt-in only: this test uses public PeerJS signaling with a real browser.
+    #[test]
+    #[ignore = "requires a browser peer; run FRONT_CROSSPLAY=1 node check-rooms.mjs"]
+    fn browser_peer() {
+        let until = std::time::Instant::now() + Duration::from_secs(75);
+        if let Ok(code) = std::env::var("FRONT_TEST_JOIN") {
+            let c = Client::join_room(&code).unwrap();
+            while std::time::Instant::now() < until {
+                if let Some(s) = c.receive().expect("host disconnected") {
+                    assert_eq!(s.seat, 2);
+                    if s.fresh {
+                        assert!(s.runs.is_some());
+                        c.order("build", 0, 0);
+                    }
+                    if s.realms[2].build[0] == 2 {
+                        return;
+                    }
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+        } else {
+            let mut host = Host::online().unwrap();
+            let mut g = Game::desktop();
+            let mut who = vec![false; N + 1];
+            who[1] = true;
+            let mut market = Exchange::default();
+            let mut announced = false;
+            while std::time::Instant::now() < until {
+                assert!(host.status() >= 0, "room unavailable");
+                if !announced && host.status() == 1 {
+                    println!("READY {}", host.address);
+                    announced = true;
+                }
+                host.poll(&mut g, &mut who, &mut market);
+                host.publish(&g, &mut who, 1, true, &market);
+                if g.realms[2].build[0] == 2 {
+                    thread::sleep(Duration::from_secs(2));
+                    return;
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+        }
+        panic!("no cross-platform farm order");
+    }
     #[test]
     fn two_clients() {
         let mut g = Game::new();
@@ -290,7 +384,11 @@ mod tests {
         let mut h = Host::bind(0).unwrap();
         let mut who = vec![false; N + 1];
         who[1] = true;
-        let addr = ([127, 0, 0, 1], h.listener.local_addr().unwrap().port()).into();
+        let addr = (
+            [127, 0, 0, 1],
+            h.listener.as_ref().unwrap().local_addr().unwrap().port(),
+        )
+            .into();
         let c = Client::connect(addr).unwrap();
         h.poll(&mut g, &mut who, &mut market);
         let b = Client::connect(addr).unwrap();

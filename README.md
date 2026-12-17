@@ -6,13 +6,18 @@ A territorial strategy game about growing a population, managing an economy and 
 - [Download for Windows](https://github.com/Burger-tech/offensive-front/releases/latest) — extract the ZIP and run `OffensiveFront.exe`.
 - [Desktop guide](desktop/README.md) — 3D campaigns, experimental eras, player-drawn roads and LAN play. Build from source on Linux or Windows with `cargo run --release --locked --manifest-path desktop/Cargo.toml`.
 
-## Online play in the 3D browser game
+## Online cross-play
 
-1. Host: choose your campaign settings, select **Online multiplayer → Host current match**, and share the 12-digit code privately or use **Copy invite**. Invitation links fill in the code but do not connect until you confirm. You can also host an existing solo campaign.
+Browser and desktop (1.8.0+) players can host and join the same rooms. On desktop use **Online & LAN multiplayer** and paste a code or invitation with Ctrl+V. Choose **Host LAN** only for desktop-only local matches.
+
+
+1. Host: choose your campaign settings, select **Online multiplayer → Host online room**, and share the 12-digit code privately or use **Copy invite**. Invitation links fill in the code but do not connect until you confirm. You can also host an existing solo campaign.
 2. Friends: open the same site, select **Online multiplayer**, type the code and press **Join match**. The host assigns an available nation. Up to 14 people (including the host) can play; AI fills vacant seats.
 3. Host: check the roster, select **Back to map**, then press **Space** to start. Only the host controls the clock. Keep the host tab active: background tabs can be throttled. Closing or reloading the host ends the room. Rejoining does not reserve your old nation.
 
-Rooms use PeerJS Cloud for signaling and WebRTC data channels for game traffic. Connection setup may use third-party STUN/TURN services. Only play with trusted friends: peers can learn network addresses, the host controls the simulation, and anyone with the code can join. Restrictive networks or service outages can prevent connection. Browser rooms are separate from native TCP LAN matches. Solo play does not open a room.
+Rooms use PeerJS Cloud for signaling and WebRTC data channels for game traffic. Connection setup may use third-party STUN/TURN services. Only play with trusted friends: peers can learn network addresses, the host controls the simulation, and anyone with the code can join. Restrictive networks or service outages can prevent connection. Online rooms are separate from native TCP LAN matches. Solo play does not open a room.
+
+Ctrl+click the map to share a 12-second rally beacon with everyone. Press F3 for FPS and F2 to change graphics mode. Performance mode activates automatically after sustained low FPS.
 
 ## Publishing
 
@@ -20,7 +25,7 @@ Push to `main` to build and deploy the static game with GitHub Actions. Install 
 
 For a Windows release, update the desktop package version and lockfile, commit, and push a matching tag such as `v1.7.0`. Actions runs desktop tests, builds on Windows x64, and publishes the ZIP and SHA-256 checksum to GitHub Releases. Generated archives are not part of the Git history.
 
-For the browser smoke test, run `npm ci`, `npx playwright install chromium`, then `node check-pages.mjs` after building Pages. `node check-rooms.mjs` exercises two players using local signaling and real WebRTC.
+For the browser smoke test, run `npm ci`, `npx playwright install chromium`, then `node check-pages.mjs` after building Pages. `node check-rooms.mjs` exercises two players using local signaling and real WebRTC. `FRONT_CROSSPLAY=1 node check-rooms.mjs` uses public signaling and the native Rust test client to check both hosting directions.
 
 ## Legacy 2D browser edition with a local server
 

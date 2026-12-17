@@ -1,4 +1,4 @@
-# Offensive Front 3D 1.7.1
+# Offensive Front 3D 1.8.0
 
 Run OffensiveFront.exe on Windows 10/11 x64 or ./offensive-front on x86-64 Linux. The Linux build needs glibc 2.34 or newer, X11 or XWayland, and OpenGL. Unpack the archive before launching.
 
@@ -11,6 +11,8 @@ Choose Relaxed, Standard or Veteran on the welcome screen. The selected difficul
 - Drag or use WASD to pan. Scroll to zoom. Q and E rotate, T and G tilt. H centers your capital. Click the minimap to travel.
 - F, P, N and Y place a fort, a port, a warship or a trade route. Click the map to confirm. Escape cancels.
 - Click open water to send your nearest warship there.
+- Ctrl+click terrain to send a public, color-coded rally beacon on the map and minimap. All nations can see it for 12 campaign seconds; another click replaces it.
+- F3 toggles the FPS readout. F2 switches between Quality and Performance for this session. Two consecutive seconds below 30 FPS automatically enable lighter water, shading and terrain detail until you override the setting.
 - Escape opens or closes the menu. F11 toggles fullscreen.
 
 Recruitment compounds at a base rate of 7.5% per game day, calculated in 20 steps. Each of the first 10 barracks adds one percentage point. Depleted armies recruit at least 1.4% of total population per day until the military target is reached. The starting target is 48% or 6,000 troops. Economy shows the current target and supply constraints. Soldiers count toward population and reduce the workforce. Food and gold shortages cause desertion.
@@ -19,7 +21,7 @@ Recruitment compounds at a base rate of 7.5% per game day, calculated in 20 step
 
 The islands retain their familiar outline but now have 100 times the territory: 129,600,000 tiles, of which 62,546,900 are land. Each tile can be captured separately. The first 2,500 tiles form the productive core; frontier farmland contributes at 1/30 of the core rate to housing, harvests and growth. Click near a capital dot on the minimap to snap to it. Scroll out for the strategic atlas. Lighting changes with the moving sun on terrain, waves and buildings.
 
-Enable Experimental eras on the welcome screen before starting. All realms share the same clock and retain earlier discoveries. In LAN games the host chooses.
+Enable Experimental eras on the welcome screen before starting. All realms share the same clock and retain earlier discoveries. In multiplayer the host chooses.
 
 - 00:00 Ancient — agriculture and founding settlements.
 - 12:00 Classical — irrigation increases harvests by 25%.
@@ -112,13 +114,17 @@ Propose an alliance to block mutual attacks. Bots can refuse if you have less th
 
 ## Play together
 
-Everyone needs the same version 1.7.1 desktop build on a trusted LAN. The desktop and browser protocols are separate.
+**Online cross-play:** Choose Online & LAN multiplayer → Host online room. Share the 12-digit code or click Copy invite. Friends on desktop can type the code or paste the invitation with Ctrl+V, then select Join match. Browser players can open the invite or enter the code at https://game.bergsmaservers.win/. Either platform can host. Use version 1.8.0 on desktop for cross-play.
 
-1. One player chooses LAN, then Host current match. This pauses the game. Share the displayed IPv4 address with your group.
-2. Other players choose LAN, type that address without a port and click Join match. The lobby shows who joined. If a firewall prompts, allow TCP 5175 on your private network.
+Only play with trusted friends. PeerJS Cloud handles signaling and WebRTC establishes encrypted game connections. Third-party network traversal services can be involved, peers may learn network addresses, and anyone with the code can join. Restrictive networks may block connections. Keep the host active. No port forwarding is required for online rooms.
+
+**Desktop-only trusted LAN:**
+
+1. One player chooses Online & LAN multiplayer → Host LAN. Share the IPv4 address on your private network.
+2. Other desktop players type the IPv4 address without a port and click Join match. If a firewall prompts, allow TCP 5175 on your private network only.
 3. The host returns to the map and presses Space. Only the host changes speed or pauses. Menus leave a network match running.
 
-Up to 14 people play in one match. AI controls open realms. Disconnecting returns a guest's realm to the AI. A new join takes an available realm. Closing the host ends the match. There is no save or host migration. Anyone able to connect to the host port can join. Do not forward it to the internet.
+Up to 14 people play in one match. AI controls open realms. Disconnecting returns a guest's realm to the AI. A new join takes an available realm. Closing the host ends the match. There is no save or host migration. In LAN mode anyone able to connect to the host port can join. Do not forward it to the internet.
 
 ## Source build
 

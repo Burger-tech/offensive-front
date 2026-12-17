@@ -208,7 +208,53 @@ impl std::ops::Index<usize> for Heights {
     }
 }
 const DETAIL: usize = 768;
+// Upload only the 64x64 blocks touched by a frontier, never one GL call per tile.
+struct Dirty {
+    width: usize,
+    blocks: Vec<bool>,
+}
+impl Dirty {
+    fn new(w: usize, h: usize) -> Self {
+        Self {
+            width: w,
+            blocks: vec![false; w.div_ceil(64) * h.div_ceil(64)],
+        }
+    }
+    fn mark(&mut self, i: usize) {
+        self.blocks[(i / self.width / 64) * self.width.div_ceil(64) + (i % self.width) / 64] = true;
+    }
+    fn upload(&self, tex: &Texture2D, bytes: &[u8]) {
+        let columns = self.width.div_ceil(64);
+        let height = bytes.len() / 4 / self.width;
+        let mut patch = Image {
+            bytes: vec![],
+            width: 0,
+            height: 0,
+        };
+        for (i, &changed) in self.blocks.iter().enumerate() {
+            if !changed {
+                continue;
+            }
+            let (x, y) = (i % columns * 64, i / columns * 64);
+            let (w, h) = ((self.width - x).min(64), (height - y).min(64));
+            patch.bytes.clear();
+            patch.width = w as u16;
+            patch.height = h as u16;
+            for row in y..y + h {
+                let off = (row * self.width + x) * 4;
+                patch.bytes.extend_from_slice(&bytes[off..off + w * 4]);
+            }
+            tex.update_part(&patch, x as i32, y as i32, w as i32, h as i32);
+        }
+    }
+}
 pub struct World {
+    pub fast: bool,
+    origin: Option<(usize, usize)>,
+    roads: Vec<Vec<usize>>,
+    hot: Vec<usize>,
+    label_time: f64,
+    label_dirty: bool,
     detail: Texture2D,
     local: Vec<u8>,
     patches: Vec<(Vec3, Batch)>,
@@ -221,7 +267,7 @@ pub struct World {
     districts: Batch,
     counts: Vec<[i64; 4]>,
     land: Batch,
-    models: Batch,
+    models: Vec<(Vec3, Batch)>,
     pub heights: Heights,
     tex: Texture2D,
     pixels: Vec<u8>,
@@ -265,8 +311,20 @@ impl World {
             }
         };
         let mut land = Batch(vec![]);
-        let mut models = Batch(vec![]);
-        // Keep terrain in independently culled 600-tile patches. Shared
+        let mut models: Vec<_> = (0..(W / 600) * (H / 600))
+            .map(|i| {
+                (
+                    vec3(
+                        (i % (W / 600) * 600 + 300) as f32,
+                        0.,
+                        (i / (W / 600) * 600 + 300) as f32,
+                    ),
+                    Batch(vec![]),
+                )
+            })
+            .collect();
+        let sector = |i: usize| i / W / 600 * (W / 600) + i % W / 600;
+        // Keep terrain in independently culled 300-tile patches. Shared
         // corner heights avoid cracks between adjacent patches.
         let point = |x: usize, z: usize| {
             let c = x + z * CW;
@@ -278,11 +336,11 @@ impl World {
             vec3((x * SCALE) as f32, h.max(0.16), (z * SCALE) as f32)
         };
         let mut patches = Vec::new();
-        for oz in (0..CH).step_by(60) {
-            for ox in (0..CW).step_by(60) {
+        for oz in (0..CH).step_by(30) {
+            for ox in (0..CW).step_by(30) {
                 let mut land = Batch(vec![]);
-                for z in oz..oz + 60 {
-                    for x in ox..ox + 60 {
+                for z in oz..oz + 30 {
+                    for x in ox..ox + 30 {
                         if BASE[x + z * CW] == 255 {
                             continue;
                         }
@@ -324,7 +382,7 @@ impl World {
                     }
                 }
                 if !land.0.is_empty() {
-                    patches.push((coord(center(ox + 30 + (oz + 30) * CW)), land));
+                    patches.push((coord(center(ox + 15 + (oz + 15) * CW)), land));
                 }
             }
         }
@@ -355,6 +413,7 @@ impl World {
                 } else {
                     rgb(0x2c6246)
                 };
+                let models = &mut models[sector(i)].1;
                 models.tower(p - Vec3::Y * 1.1, h * 0.32, 0., h, 5, col);
                 models.tower(
                     p + Vec3::Y * h * 0.28,
@@ -368,7 +427,9 @@ impl World {
         }
         for (j, &i) in CAPITALS.iter().enumerate() {
             shadow(coord(i), 16., 17.);
-            models.castle(coord(i) + Vec3::Y * heights[i], team(j + 1))
+            models[sector(i)]
+                .1
+                .castle(coord(i) + Vec3::Y * heights[i], team(j + 1))
         }
         let pixels: Vec<u8> = d
             .iter()
@@ -435,6 +496,7 @@ impl World {
                 uniforms: vec![
                     UniformDesc::new("clock", UniformType::Float1),
                     UniformDesc::new("origin", UniformType::Float2),
+                    UniformDesc::new("fast", UniformType::Float1),
                     UniformDesc::new("eye", UniformType::Float3),
                 ],
                 ..Default::default()
@@ -483,6 +545,12 @@ impl World {
             counts: vec![],
             land,
             models,
+            fast: false,
+            origin: None,
+            roads: Vec::new(),
+            hot: Vec::new(),
+            label_time: 0.,
+            label_dirty: true,
             heights,
             tex,
             pixels,
@@ -518,74 +586,128 @@ impl World {
                 }
             })
             .collect();
-        for (i, p) in self.pixels.chunks_exact_mut(4).enumerate() {
-            let id = g.tiles[center(i)] as usize;
-            if id != 255 {
-                p[..3].copy_from_slice(&palette[id]);
+        let reset = self.origin.is_none() || g.resync;
+        if reset {
+            for (i, p) in self.pixels.chunks_exact_mut(4).enumerate() {
+                let id = g.tiles[center(i)] as usize;
+                if id != 255 {
+                    p[..3].copy_from_slice(&palette[id]);
+                }
             }
+            self.tex
+                .update_from_bytes(CW as u32, CH as u32, &self.pixels);
+        } else if !g.delta.is_empty() {
+            let mut dirty = Dirty::new(CW, CH);
+            for &code in &g.delta {
+                let tile = code / 16;
+                let i = cell(tile);
+                if center(i) != tile {
+                    continue;
+                }
+                self.pixels[4 * i..4 * i + 3].copy_from_slice(&palette[g.tiles[tile] as usize]);
+                dirty.mark(i);
+            }
+            dirty.upload(&self.tex, &self.pixels);
         }
-        self.tex
-            .update_from_bytes(CW as u32, CH as u32, &self.pixels);
-        let start = |x: f32, max: usize| (x as usize).saturating_sub(DETAIL / 2).min(max - DETAIL);
+        let start = |x: f32, max: usize| {
+            ((x as usize + 32) / 64 * 64)
+                .saturating_sub(DETAIL / 2)
+                .min(max - DETAIL)
+        };
         let (x, z) = (start(focus.x, W), start(focus.z, H));
-        for (row, buf) in self.local.chunks_exact_mut(DETAIL * 4).enumerate() {
-            let offset = (row + z) * W + x;
-            for (p, &id) in buf
-                .chunks_exact_mut(4)
-                .zip(&g.tiles[offset..offset + DETAIL])
-            {
-                p[..3].copy_from_slice(&palette[if id == 255 { 0 } else { id as usize }]);
-                p[3] = 0;
+        let roads = || {
+            g.realms
+                .iter()
+                .flat_map(|r| &r.routes)
+                .filter(|r| r.road)
+                .map(|r| &r.path)
+        };
+        if reset || self.origin != Some((x, z)) || !roads().eq(self.roads.iter()) {
+            self.origin = Some((x, z));
+            self.roads = roads().cloned().collect();
+            for (row, buf) in self.local.chunks_exact_mut(DETAIL * 4).enumerate() {
+                let offset = (row + z) * W + x;
+                for (p, &id) in buf
+                    .chunks_exact_mut(4)
+                    .zip(&g.tiles[offset..offset + DETAIL])
+                {
+                    p[..3].copy_from_slice(&palette[if id == 255 { 0 } else { id as usize }]);
+                    p[3] = 0;
+                }
             }
-        }
-        // The spare local alpha channel holds the road bed and its two verges.
-        for road in g.realms.iter().flat_map(|r| &r.routes).filter(|r| r.road) {
-            for pair in road.path.windows(2) {
-                let (a, b) = (coord(pair[0]), coord(pair[1]));
-                let n = a.distance(b).ceil().max(1.) as usize;
-                for step in 0..=n {
-                    let p = a.lerp(b, step as f32 / n as f32);
-                    let (u, v) = (p.x.round() as i32 - x as i32, p.z.round() as i32 - z as i32);
-                    if u < 2 || v < 2 || u >= DETAIL as i32 - 2 || v >= DETAIL as i32 - 2 {
-                        continue;
-                    }
-                    for dz in -2..=2 {
-                        for dx in -2..=2 {
-                            let at = ((v + dz) as usize * DETAIL + (u + dx) as usize) * 4 + 3;
-                            self.local[at] =
-                                self.local[at].max(if dx * dx + dz * dz <= 2 { 255 } else { 95 });
+            // The spare local alpha channel holds the road bed and its two verges.
+            for road in g.realms.iter().flat_map(|r| &r.routes).filter(|r| r.road) {
+                for pair in road.path.windows(2) {
+                    let (a, b) = (coord(pair[0]), coord(pair[1]));
+                    let n = a.distance(b).ceil().max(1.) as usize;
+                    for step in 0..=n {
+                        let p = a.lerp(b, step as f32 / n as f32);
+                        let (u, v) = (p.x.round() as i32 - x as i32, p.z.round() as i32 - z as i32);
+                        if u < 2 || v < 2 || u >= DETAIL as i32 - 2 || v >= DETAIL as i32 - 2 {
+                            continue;
+                        }
+                        for dz in -2..=2 {
+                            for dx in -2..=2 {
+                                let at = ((v + dz) as usize * DETAIL + (u + dx) as usize) * 4 + 3;
+                                self.local[at] = self.local[at].max(if dx * dx + dz * dz <= 2 {
+                                    255
+                                } else {
+                                    95
+                                });
+                            }
                         }
                     }
                 }
             }
-        }
-        self.detail
-            .update_from_bytes(DETAIL as u32, DETAIL as u32, &self.local);
-        self.material
-            .set_uniform("origin", vec2(x as f32, z as f32));
-        // Fresh conquests glow like embers, then cool over about two seconds.
-        for (h, b) in self
-            .heat
-            .iter_mut()
-            .zip(self.heat_bytes.chunks_exact_mut(4))
-        {
-            if *h > 0. {
-                *h = (*h - 0.028).max(0.);
-                b[0] = (*h * 255.) as u8
+            self.detail
+                .update_from_bytes(DETAIL as u32, DETAIL as u32, &self.local);
+            self.material
+                .set_uniform("origin", vec2(x as f32, z as f32));
+        } else if !g.delta.is_empty() {
+            let mut dirty = Dirty::new(DETAIL, DETAIL);
+            for &code in &g.delta {
+                let tile = code / 16;
+                let (u, v) = ((tile % W).wrapping_sub(x), (tile / W).wrapping_sub(z));
+                if u < DETAIL && v < DETAIL {
+                    let i = v * DETAIL + u;
+                    self.local[4 * i..4 * i + 3].copy_from_slice(&palette[g.tiles[tile] as usize]);
+                    dirty.mark(i);
+                }
             }
+            dirty.upload(&self.detail, &self.local);
         }
+        // Only cells still glowing need to cool. Upload their final zero too.
+        let mut dirty = Dirty::new(HW, HH);
+        self.hot.retain(|&j| {
+            self.heat[j] = if reset {
+                0.
+            } else {
+                (self.heat[j] - 0.028).max(0.)
+            };
+            self.heat_bytes[j * 4] = (self.heat[j] * 255.) as u8;
+            dirty.mark(j);
+            self.heat[j] > 0.
+        });
         for &code in &g.delta {
             let i = cell(code / 16);
             let (x, z) = (i % CW / 2, i / CW / 2);
             for (dx, dz, k) in [(0, 0, 1.), (1, 0, 0.6), (0, 1, 0.6)] {
                 let j = (z + dz).min(HH - 1) * HW + (x + dx).min(HW - 1);
+                if self.heat[j] == 0. {
+                    self.hot.push(j);
+                }
+                dirty.mark(j);
                 self.heat[j] = (self.heat[j] + 0.35 * k).min(1.);
                 self.heat_bytes[j * 4] = (self.heat[j] * 255.) as u8
             }
         }
-        self.heat_tex
-            .update_from_bytes(HW as u32, HH as u32, &self.heat_bytes);
-        self.place_labels(g);
+        dirty.upload(&self.heat_tex, &self.heat_bytes);
+        self.label_dirty |= !g.delta.is_empty();
+        if reset || (self.label_dirty && get_time() >= self.label_time) {
+            self.place_labels(g);
+            self.label_time = get_time() + 0.4;
+            self.label_dirty = false;
+        }
     }
     fn place_labels(&mut self, g: &Game) {
         let n = g.realms.len();
@@ -639,28 +761,54 @@ impl World {
             l.at.y = self.heights[tile(l.at)];
         }
     }
-    pub fn draw(&self, t: f32, g: &Game, eye: Vec3, focus: Vec3, lerp: f32, armies: &[Army]) {
+    pub fn draw(&self, t: f32, g: &Game, camera: &Camera3D, lerp: f32, armies: &[Army]) {
+        let (eye, focus) = (camera.position, camera.target);
+        // Reject whole terrain and forest sectors outside the camera frustum.
+        let matrix = camera.matrix().transpose();
+        let w = matrix.w_axis;
+        let planes = [
+            w + matrix.x_axis,
+            w - matrix.x_axis,
+            w + matrix.y_axis,
+            w - matrix.y_axis,
+        ];
+        let visible = |at: Vec3, r: f32| {
+            planes
+                .iter()
+                .all(|p| p.dot(at.extend(1.)) + r * p.truncate().length() >= 0.)
+        };
         let extra = lerp * SAIL;
         self.material.set_uniform("clock", t);
+        self.material
+            .set_uniform("fast", if self.fast { 1.0f32 } else { 0.0 });
         self.material.set_uniform("eye", eye);
         self.props.set_uniform("eye", eye);
         self.props.set_uniform("clock", t);
         gl_use_material(&self.material);
-        for m in &self.land.0 {
-            draw_mesh(m)
-        }
+
         let range = eye.distance(focus) * 1.9 + 500.;
         for (at, b) in &self.patches {
-            if range < 6200. && at.distance(focus) < range {
+            if range < (if self.fast { 3600. } else { 6200. })
+                && at.distance(focus) < range
+                && visible(*at, 225.)
+            {
                 for m in &b.0 {
                     draw_mesh(m)
                 }
             }
         }
+        // Draw the ocean/overview last: land depth rejects hidden fragments.
+        for m in &self.land.0 {
+            draw_mesh(m)
+        }
         gl_use_material(&self.props);
         if range < 6200. {
-            for m in &self.models.0 {
-                draw_mesh(m)
+            for (at, batch) in &self.models {
+                if at.distance(focus) < range && visible(*at, 460.) {
+                    for m in &batch.0 {
+                        draw_mesh(m)
+                    }
+                }
             }
             for m in &self.districts.0 {
                 draw_mesh(m)
@@ -729,6 +877,9 @@ impl World {
         for (id, r) in g.realms.iter().enumerate().skip(1) {
             for &f in &r.forts {
                 let c = coord(f);
+                if !visible(c, 80.) {
+                    continue;
+                }
                 let ground = |p: Vec3| vec3(p.x, self.heights[tile(p)].max(0.2), p.z);
                 let star: Vec<Vec3> = (0..10)
                     .map(|k| {
@@ -800,6 +951,9 @@ impl World {
         for (id, r) in g.realms.iter().enumerate().skip(1) {
             for f in &r.fleets {
                 let (x, z, dx, dz) = f.locate(extra);
+                if !visible(vec3(x, 0., z), 60.) {
+                    continue;
+                }
                 let fwd = vec3(dx, 0., dz).normalize_or(Vec3::X);
                 let side = vec3(-fwd.z, 0., fwd.x);
                 let s = 0.85 + (f.troops.max(1) as f32).log10() * 0.13;
@@ -871,7 +1025,9 @@ impl World {
                 );
             }
         }
-        let near = |x: f32, z: f32| vec2(x - eye.x, z - eye.z).length() < 1900.;
+        let near = |x: f32, z: f32| {
+            vec2(x - eye.x, z - eye.z).length() < 1900. && visible(vec3(x, 0., z), 90.)
+        };
         // Ports: a pier into the sea, a warehouse, a crane and a lighthouse in the owner's colors.
         for (id, r) in g.realms.iter().enumerate().skip(1) {
             for &p in &r.ports {
@@ -1332,6 +1488,9 @@ impl World {
         }
         for &i in &CAPITALS {
             let p = coord(i) + vec3(0., self.heights[i] + 29., -1.);
+            if !visible(p, 20.) {
+                continue;
+            }
             let mut flag = Batch(vec![]);
             for j in 0..6 {
                 let a = |k: f32| p + vec3(k * 1.4, -k * 0.09, (t * 4. - k).sin() * k * 0.32);

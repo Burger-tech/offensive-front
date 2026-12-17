@@ -391,15 +391,23 @@ impl App {
             ["Farm", "Town", "Market", "Barracks"][kind]
         ))
     }
-    fn host(&mut self) {
-        match Host::bind(PORT) {
+    fn host(&mut self, online: bool) {
+        #[cfg(target_arch = "wasm32")]
+        let connection = Host::bind(PORT);
+        #[cfg(not(target_arch = "wasm32"))]
+        let connection = if online {
+            Host::online()
+        } else {
+            Host::bind(PORT)
+        };
+        match connection {
             Ok(h) => {
                 self.host = Some(h);
                 self.welcome = false;
-                self.paused = true
+                self.paused = true;
             }
-            Err(_) => self.say(if cfg!(target_arch = "wasm32") {
-                "Cannot open room in this browser"
+            Err(_) => self.say(if online {
+                "Cannot open room"
             } else {
                 "TCP port 5175 is already in use"
             }),
@@ -407,11 +415,13 @@ impl App {
     }
     fn join(&mut self) {
         #[cfg(not(target_arch = "wasm32"))]
-        let connection = {
+        let connection = if self.addr.contains('.') {
             let Ok(ip) = self.addr.parse::<std::net::Ipv4Addr>() else {
-                return self.say("Enter an IPv4 address such as 192.168.1.50");
+                return self.say("Enter an IPv4 address or a room code");
             };
             Client::connect((ip, PORT).into())
+        } else {
+            Client::join_room(&self.addr)
         };
         #[cfg(target_arch = "wasm32")]
         let connection = Client::join_room(&self.addr);
@@ -420,13 +430,13 @@ impl App {
                 self.client = Some(c);
                 self.welcome = false;
                 self.paused = true;
-                self.panel = if cfg!(target_arch = "wasm32") { 4 } else { 0 };
+                self.panel = 4;
                 self.say("Connecting to host...")
             }
-            Err(_) => self.say(if cfg!(target_arch = "wasm32") {
-                "Enter the 12-digit room code"
+            Err(_) => self.say(if self.addr.contains('.') {
+                "Cannot reach LAN host on port 5175"
             } else {
-                "Cannot reach host on port 5175"
+                "Enter the 12-digit room code"
             }),
         }
     }
@@ -721,7 +731,6 @@ impl App {
         self.tilt = 0.96
     }
     fn network(&mut self) {
-        #[cfg(target_arch = "wasm32")]
         if self.host.as_ref().is_some_and(|h| h.status() < 0) {
             self.host = None;
             self.human[2..].fill(false);
@@ -771,6 +780,7 @@ impl App {
                     self.paused = s.paused;
                     self.speed = s.speed;
                     if let Some(runs) = s.runs {
+                        self.game.resync = true;
                         self.game.load_runs(&runs);
                     }
                     for n in s.tiles {
@@ -784,7 +794,6 @@ impl App {
                 Ok(None) => break,
                 Err(_) => {
                     *self = Self::new();
-                    #[cfg(target_arch = "wasm32")]
                     self.enter(4);
                     self.say("Room unavailable, disconnected or full");
                     break;
@@ -810,6 +819,17 @@ impl App {
             set_fullscreen(self.full)
         }
         if self.panel == 4 && self.client.is_none() && self.host.is_none() {
+            #[cfg(not(target_arch = "wasm32"))]
+            if (is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl))
+                && is_key_pressed(KeyCode::V)
+            {
+                if let Some(input) = macroquad::miniquad::window::clipboard_get() {
+                    let value = input.trim().split("#join=").last().unwrap_or("");
+                    if value.len() <= 15 && value.chars().all(|c| c.is_ascii_digit() || c == '.') {
+                        self.addr = value.into()
+                    }
+                }
+            }
             if is_key_pressed(KeyCode::Backspace) {
                 self.addr.pop();
             }
@@ -993,6 +1013,11 @@ impl App {
                 let Some(i) = self.ray(cam) else {
                     return self.say("Select land to advance");
                 };
+                if self.placing.is_none()
+                    && (is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl))
+                {
+                    return self.order("beacon", i, 0);
+                }
                 match self.placing {
                     Some(Place::Fort) => return self.order("fort", i, 0),
                     Some(Place::Port) => return self.order("port", i, 0),
@@ -1231,10 +1256,33 @@ async fn main() {
         indices: vec![0, 1, 2, 0, 2, 3],
         texture: None,
     };
+    let (mut frames, mut since, mut fps, mut slow) = (0u32, get_time(), 0., 0);
+    let (mut show_fps, mut auto) = (false, true);
     loop {
         let dt = get_frame_time().min(0.2);
+        frames += 1;
+        let duration = get_time() - since;
+        if duration >= 1. {
+            fps = frames as f64 / duration;
+            frames = 0;
+            since = get_time();
+            slow = if fps < 30. { slow + 1 } else { 0 };
+            if auto && slow >= 2 {
+                world.fast = true;
+            }
+        }
+        if is_key_pressed(KeyCode::F2) {
+            auto = false;
+            world.fast = !world.fast;
+            show_fps = true;
+        }
+        if is_key_pressed(KeyCode::F3) {
+            show_fps = !show_fps;
+        }
+
         if a.ground.0.is_empty() {
             a.ground = world.heights.clone();
+            a.game.resync = true;
             refresh = 1.;
             end = 0
         }
@@ -1288,7 +1336,9 @@ async fn main() {
                     .count() as f32
                     / 6.,
             );
-            a.mini.update_from_bytes(240, 150, &mini(&a.game));
+            if a.game.resync || !a.game.delta.is_empty() {
+                a.mini.update_from_bytes(240, 150, &mini(&a.game));
+            }
             a.game.delta.clear();
             a.game.resync = false;
             refresh %= 0.05;
@@ -1328,8 +1378,7 @@ async fn main() {
         world.draw(
             get_time() as f32,
             &a.game,
-            camera.position,
-            camera.target,
+            &camera,
             a.lerp.min(1.),
             &a.armies,
         );
@@ -1351,6 +1400,9 @@ async fn main() {
         );
         let mut ui = ui::Ui::new(&body, &font);
         ui.hud(&mut a, &font, camera.matrix());
+        if show_fps {
+            ui.performance(fps, world.fast);
+        }
         if a.panel == 0
             && a.placing == Some(Place::Road)
             && !ui.used

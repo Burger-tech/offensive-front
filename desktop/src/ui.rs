@@ -123,6 +123,19 @@ impl<'a> Ui<'a> {
         }
         n
     }
+    pub fn performance(&self, fps: f64, fast: bool) {
+        box_at(self.w - 219., 88., 204., 29.);
+        self.center(
+            &format!(
+                "{fps:.0} FPS  •  F2: {}",
+                if fast { "Performance" } else { "Quality" }
+            ),
+            self.w - 117.,
+            108.,
+            15.,
+            GOLD,
+        );
+    }
     pub fn hud(&mut self, a: &mut App, font: &Font, mat: Mat4) {
         let (w, h) = (self.w, self.h);
         if a.panel == 7 {
@@ -736,10 +749,10 @@ impl<'a> Ui<'a> {
             a.faster()
         }
         if self.button(
-            if cfg!(target_arch = "wasm32") || a.host.is_some() || a.client.is_some() {
-                "Online"
-            } else {
+            if a.host.as_ref().is_some_and(|h| h.status() == 2) {
                 "LAN"
+            } else {
+                "Online"
             },
             w - 202.,
             28.,
@@ -910,6 +923,26 @@ impl<'a> Ui<'a> {
             for k in 0..4 {
                 let (p, q) = (corners[k], corners[(k + 1) % 4]);
                 draw_line(p.x, p.y, q.x, q.y, 1.5, Color::new(1., 1., 1., 0.85))
+            }
+        }
+        // The color and name identify the sender even in a crowded campaign.
+        for (id, beacon) in a.market.beacons.iter().enumerate().skip(1) {
+            let Some((i, expiry)) = *beacon else { continue };
+            if i >= MAP.len() || expiry <= a.game.steps {
+                continue;
+            }
+            let at = coord(i);
+            let pulse = (get_time() as f32 * 1.1).fract();
+            let dot = vec2(
+                mx + 5. + at.x * 214. / W as f32,
+                my + 5. + at.z * 133. / H as f32,
+            );
+            draw_circle_lines(dot.x, dot.y, 4. + pulse * 7., 2., team(id));
+            draw_circle(dot.x, dot.y, 2., WHITE);
+            if let Some(pt) = project(at + Vec3::Y * a.ground[i].max(0.)) {
+                draw_circle_lines(pt.x, pt.y, 10. + pulse * 24., 3., team(id));
+                draw_circle_lines(pt.x, pt.y, 9., 2., WHITE);
+                self.center(NAMES[id], pt.x, pt.y - 32., 17., WHITE);
             }
         }
         if self.area(mx, my, 224., 143.)
@@ -1169,7 +1202,7 @@ impl<'a> Ui<'a> {
         draw_rectangle(x, y, 506., 3., GOLD);
         let title = match a.panel {
             4 if cfg!(target_arch = "wasm32") => "Online multiplayer",
-            4 => "LAN multiplayer",
+            4 => "Multiplayer",
             5 => "Field guide",
             6 if a.game.winner == a.id => "Victory",
             6 => "Match complete",
@@ -1203,7 +1236,7 @@ impl<'a> Ui<'a> {
                 if cfg!(target_arch = "wasm32") {
                     "Online multiplayer"
                 } else {
-                    "LAN multiplayer"
+                    "Online & LAN multiplayer"
                 },
                 "Field guide",
                 "",
@@ -1263,29 +1296,29 @@ impl<'a> Ui<'a> {
         } else if a.panel == 4 {
             if a.host.is_some() || a.client.is_some() {
                 let title = if let Some(h) = &a.host {
-                    #[cfg(target_arch = "wasm32")]
-                    {
-                        if h.status() == 1 {
-                            format!("Room code: {}", h.address)
-                        } else {
-                            "Opening room…".to_string()
-                        }
+                    match h.status() {
+                        1 => format!("Room code: {}", h.address),
+                        2 => format!("Hosting at {}  /  TCP 5175", h.address),
+                        _ => "Opening room…".to_string(),
                     }
-                    #[cfg(not(target_arch = "wasm32"))]
-                    format!("Hosting at {}  /  TCP 5175", h.address)
+                } else if a.id == 1 {
+                    "Connecting to host…".to_string()
                 } else {
-                    if cfg!(target_arch = "wasm32") && a.id == 1 {
-                        "Connecting to host…".to_string()
-                    } else {
-                        format!("Guest on {}", a.addr)
-                    }
+                    format!("Guest on {}", a.addr)
                 };
                 self.text(&title, x + 32., y + 100., 20., WHITE);
-                #[cfg(target_arch = "wasm32")]
                 if a.host.as_ref().is_some_and(|h| h.status() == 1)
                     && self.button("Copy invite", x + 333., y + 72., 141., false)
                 {
-                    unsafe { crate::web::room_copy() };
+                    #[cfg(target_arch = "wasm32")]
+                    unsafe {
+                        crate::web::room_copy()
+                    };
+                    #[cfg(not(target_arch = "wasm32"))]
+                    macroquad::miniquad::window::clipboard_set(&format!(
+                        "https://game.bergsmaservers.win/#join={}",
+                        a.host.as_ref().unwrap().address
+                    ));
                 }
                 self.text(
                     "AI holds unclaimed seats. Host controls the clock.",
@@ -1314,21 +1347,35 @@ impl<'a> Ui<'a> {
                     if cfg!(target_arch = "wasm32") {
                         "Private room • up to 14 players • host stays online"
                     } else {
-                        "Host this map for up to 14 players on your LAN."
+                        "Cross-play • 14 seats • browser and desktop"
                     },
                     x + 32.,
                     y + 102.,
                     16.,
                     FAINT,
                 );
-                if self.button("Host current match", x + 32., y + 126., 442., true) {
-                    a.host()
+                if self.button(
+                    "Host online room",
+                    x + 32.,
+                    y + 126.,
+                    if cfg!(target_arch = "wasm32") {
+                        442.
+                    } else {
+                        235.
+                    },
+                    true,
+                ) {
+                    a.host(true)
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                if self.button("Host LAN", x + 278., y + 126., 196., false) {
+                    a.host(false)
                 }
                 self.text(
                     if cfg!(target_arch = "wasm32") {
                         "JOIN BY 12-DIGIT ROOM CODE"
                     } else {
-                        "JOIN BY HOST IPv4 ADDRESS"
+                        "ROOM CODE / LAN IP    •    CTRL+V TO PASTE INVITE"
                     },
                     x + 32.,
                     y + 221.,
@@ -1342,7 +1389,7 @@ impl<'a> Ui<'a> {
                 {
                     a.join()
                 }
-                if cfg!(target_arch = "wasm32") {
+                {
                     self.text(
                         "PeerJS / WebRTC • only play with trusted friends.",
                         x + 32.,
@@ -1458,7 +1505,7 @@ impl Ui<'_> {
             if cfg!(target_arch = "wasm32") {
                 "Online multiplayer"
             } else {
-                "LAN multiplayer"
+                "Online & LAN multiplayer"
             },
             left,
             y + 386.,
@@ -1485,11 +1532,10 @@ impl Ui<'_> {
             a.quit = true
         }
         self.text(
-            if cfg!(target_arch = "wasm32") {
-                "Browser • Single player     /     Version 1.7.1"
-            } else {
-                "Solo or local multiplayer     /     Version 1.7.1"
-            },
+            concat!(
+                "Solo • Online cross-play     /     Version ",
+                env!("CARGO_PKG_VERSION")
+            ),
             left,
             y + 498.,
             15.,
