@@ -261,7 +261,7 @@ impl App {
 }
 #[cfg(not(target_arch = "wasm32"))]
 fn directory() -> Option<std::path::PathBuf> {
-    crate::audio::settings_path()?
+    crate::settings::settings_path()?
         .parent()
         .map(|p| p.to_owned())
 }

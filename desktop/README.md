@@ -13,8 +13,8 @@ Choose Relaxed, Standard or Veteran on the welcome screen. The selected difficul
 - Click open water to send your nearest warship there.
 - Ctrl+click terrain to send a public, color-coded rally beacon on the map and minimap. All nations can see it for 12 campaign seconds; another click replaces it.
 - X toggles a survey grid in the tactical view. Adjacent hex centers are 24 tiles apart. It is a visual ruler only: expansion, attack targets, roads and territory remain on the original tile map. Photo mode hides it.
-- F3 toggles the FPS readout. F2 switches between Quality and Performance for this session. Two consecutive seconds below 30 FPS automatically enable lighter water, shading and terrain detail until you override the setting.
-- F4 on PC toggles local ray-traced shadows and water reflections. Quality mode enables them near the camera, while Performance mode and distant views skip tracing. Pressing F4 in Performance mode selects Quality with tracing and disables automatic switching for the session.
+- F3 toggles the FPS readout. F2 switches between Quality and Performance and remembers your choice. Until you choose a mode, two consecutive seconds below 30 FPS automatically enable lighter water, shading and terrain detail for that session.
+- F4 on PC toggles local ray-traced shadows and water reflections. Quality mode enables them near the camera, while Performance mode and distant views skip tracing. Pressing F4 in Performance mode selects Quality with tracing and disables automatic switching.
 - F6 on the map toggles photo mode: hide the HUD, realm colors and battle heat. Pan, zoom, rotate and tilt as usual; map clicks do not issue orders. The campaign clock keeps running unless paused.
 - F7 cycles the moving sun, golden hour, high noon, sunset and blue hour. At blue hour windows and roadside lanterns light up under the moon. Lighting is local to your device. Use G to lower the camera, T to raise it and Q/E to orbit. On the map, F6 hides the interface for photos. Press Space first if you want to pause a solo match.
 - Escape opens or closes the menu. F11 toggles fullscreen.
@@ -37,7 +37,9 @@ Enable Experimental eras on the welcome screen before starting. All realms share
 
 Every sound is synthesized by the game: war drums and horns when an attack sets out, a fanfare when you take a realm, a gong when another realm falls, a warning horn on invasion, hammering for construction and coins for trade. The new 6/8 score combines bowed chords, harp, ambient wind and drums that respond to active battles. Stereo reflections, overlapping sound limits and automatic music ducking keep notifications clear. A rising chime marks a new era.
 
-Toggle Music and Sounds in the Escape menu, or press M for music. The choice is saved to ~/.config/offensive-front/settings.txt on Linux and %APPDATA%\OffensiveFront\settings.txt on Windows. Linux audio uses ALSA (libasound.so.2, which PipeWire and PulseAudio also provide). Without it, the game runs silently.
+Toggle Music and Sounds in the Escape menu, or press M for music. Linux audio uses ALSA (libasound.so.2, which PipeWire and PulseAudio also provide). Without it, the game runs silently.
+
+The game remembers audio, graphics mode, PC ray tracing, survey grid, FPS preference, lighting, bot difficulty, experimental eras, game speed and the last room code used to join. Joining a host does not overwrite your campaign defaults. Settings live in `~/.config/offensive-front/settings.txt` on Linux (or under `$XDG_CONFIG_HOME`), `%APPDATA%\OffensiveFront\settings.txt` on Windows, or `front.settings` in browser local storage when available. To restore automatic performance switching, remove the `graphics=` line while the game is closed.
 
 ## Rendering and PC lighting
 

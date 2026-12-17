@@ -28,8 +28,11 @@ try {
   await page.waitForFunction(() => Number(document.querySelector('canvas').dataset.steps) > 20);
   if (process.env.CAPTURE) await page.screenshot({path:process.env.CAPTURE});
   await page.keyboard.press('m');
-  await page.waitForFunction(() => localStorage.getItem('front.audio') === '2');
+  await page.waitForFunction(() => localStorage.getItem('front.settings')?.includes('music=off'));
   await page.waitForFunction(() => window.hasMix);
+  await page.reload();
+  await phase('welcome');
+  await page.waitForSelector('canvas[data-eras="1"]');
   assert.deepEqual(errors, []);
   console.log('3D campaign, era toggle, simulation and audio settings passed');
 } finally { await browser.close(); }

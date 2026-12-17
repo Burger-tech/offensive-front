@@ -43,6 +43,7 @@ fn conf() -> macroquad::conf::Conf {
 mod audio;
 mod net;
 mod replay;
+mod settings;
 mod trade;
 mod ui;
 use net::{Client, Host, PORT};
@@ -163,7 +164,11 @@ fn mini(g: &Game) -> Vec<u8> {
 }
 impl App {
     fn new() -> Self {
-        let game = Game::desktop();
+        let mut game = Game::desktop();
+        if let Some(level @ 0..=2) = settings::get("difficulty") {
+            game.difficulty = level;
+        }
+        game.eras = settings::flag("eras", game.eras);
         let mut human = vec![false; N + 1];
         human[1] = true;
         let mini = Texture2D::from_rgba8(240, 150, &mini(&game));
@@ -184,9 +189,17 @@ impl App {
             host: None,
             client: None,
             human,
-            addr: "".into(),
+            addr: settings::get::<String>("room_code")
+                .filter(|code| {
+                    code.len() == 12
+                        && !code.starts_with('0')
+                        && code.bytes().all(|b| b.is_ascii_digit())
+                })
+                .unwrap_or_default(),
             paused: true,
-            speed: 1,
+            speed: settings::get("speed")
+                .filter(|s| matches!(s, 1 | 3 | 6))
+                .unwrap_or(1),
             era_seen: 0,
             force: 35,
             panel: 7,
@@ -453,6 +466,9 @@ impl App {
         let connection = Client::join_room(&self.addr);
         match connection {
             Ok(c) => {
+                if !self.addr.contains('.') {
+                    settings::set("room_code", &self.addr);
+                }
                 self.client = Some(c);
                 self.welcome = false;
                 self.paused = true;
@@ -483,6 +499,9 @@ impl App {
                 3 => 6,
                 6 if self.playback.is_some() => 16,
                 _ => 1,
+            };
+            if self.playback.is_none() {
+                settings::set("speed", self.speed);
             }
         } else {
             self.say("Only the host can change speed")
@@ -1113,7 +1132,7 @@ async fn main() {
             a.enter(4);
         }
     }
-    a.game.eras = std::env::var("FRONT_ERAS").is_ok();
+    a.game.eras |= std::env::var("FRONT_ERAS").is_ok();
     let regalia = Texture2D::from_file_with_format(
         include_bytes!("../assets/regalia.png"),
         Some(ImageFormat::Png),
@@ -1369,16 +1388,27 @@ async fn main() {
         texture: None,
     };
     let (mut frames, mut since, mut fps, mut slow) = (0u32, get_time(), 0., 0);
-    world.grid = std::env::var("FRONT_GRID").is_ok();
+    world.grid = settings::flag("grid", false) || std::env::var("FRONT_GRID").is_ok();
     world.lighting = std::env::var("FRONT_LIGHT")
         .ok()
         .and_then(|s| s.parse().ok())
+        .or_else(|| settings::get("lighting"))
+        .filter(|&preset| preset < 5)
         .unwrap_or(0);
     let mut photo = std::env::var("FRONT_PHOTO").is_ok();
+    world.trace &= settings::flag("ray_tracing", true);
     if std::env::var("FRONT_NO_RT").is_ok() {
         world.trace = false;
     }
-    let (mut show_fps, mut auto) = (false, capture.is_none());
+    let mut show_fps = settings::flag("fps", false);
+    let mut auto = match settings::get::<String>("graphics").as_deref() {
+        Some("performance") => {
+            world.fast = true;
+            false
+        }
+        Some("quality") => false,
+        _ => capture.is_none(),
+    };
     loop {
         let dt = get_frame_time().min(0.2);
         frames += 1;
@@ -1395,6 +1425,10 @@ async fn main() {
         if is_key_pressed(KeyCode::F2) {
             auto = false;
             world.fast = !world.fast;
+            settings::set(
+                "graphics",
+                if world.fast { "performance" } else { "quality" },
+            );
             show_fps = true;
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -1402,6 +1436,8 @@ async fn main() {
             auto = false;
             world.trace = world.fast || !world.trace;
             world.fast = false;
+            settings::set("graphics", "quality");
+            settings::set_flag("ray_tracing", world.trace);
             show_fps = true;
         }
         if is_key_pressed(KeyCode::F6) && a.panel == 0 {
@@ -1412,6 +1448,7 @@ async fn main() {
         }
         if a.panel < 3 && is_key_pressed(KeyCode::X) {
             world.grid = !world.grid;
+            settings::set_flag("grid", world.grid);
             a.say(if world.grid {
                 "Survey grid • 24 tiles between centers"
             } else {
@@ -1420,6 +1457,7 @@ async fn main() {
         }
         if is_key_pressed(KeyCode::F7) {
             world.lighting = (world.lighting + 1) % 5;
+            settings::set("lighting", world.lighting);
             a.say(
                 [
                     "Moving sun",
@@ -1432,6 +1470,7 @@ async fn main() {
         }
         if is_key_pressed(KeyCode::F3) {
             show_fps = !show_fps;
+            settings::set_flag("fps", show_fps);
         }
 
         if a.ground.0.is_empty() {
