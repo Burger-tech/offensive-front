@@ -42,6 +42,19 @@
     front_random(ptr, len) {
       crypto.getRandomValues(new Uint8Array(wasm_memory.buffer, ptr, len));
     },
+    front_access(ptr, len, write) {
+      try {
+        const bytes = new Uint8Array(wasm_memory.buffer, ptr, len);
+        if (write) localStorage.setItem('front.access', new TextDecoder().decode(bytes));
+        else {
+          const data = new TextEncoder().encode(localStorage.getItem('front.access') ?? '');
+          if (data.length > len) return 0;
+          bytes.set(data);
+          return data.length;
+        }
+      } catch { /* Private browsing may disable storage. */ }
+      return 0;
+    },
     front_settings(value) {
       try {
         if (value >= 0) localStorage.setItem('front.audio', value);

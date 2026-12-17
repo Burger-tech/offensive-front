@@ -590,7 +590,7 @@ mod backend {
 
 /// Persist the two toggles between sessions.
 #[cfg(not(target_arch = "wasm32"))]
-fn settings_path() -> Option<std::path::PathBuf> {
+pub(crate) fn settings_path() -> Option<std::path::PathBuf> {
     let base = if cfg!(windows) {
         std::env::var_os("APPDATA").map(|p| std::path::PathBuf::from(p).join("OffensiveFront"))
     } else {
@@ -617,17 +617,30 @@ pub fn load() {
 }
 #[cfg(not(target_arch = "wasm32"))]
 pub fn save() {
+    let on = |b: bool| if b { "on" } else { "off" };
+    save_lines(&format!(
+        "music={}\neffects={}\n",
+        on(MUSIC.load(Relaxed)),
+        on(EFFECTS.load(Relaxed))
+    ));
+}
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn save_lines(lines: &str) {
     if let Some(p) = settings_path() {
-        let on = |b: bool| if b { "on" } else { "off" };
+        let old = std::fs::read_to_string(&p).unwrap_or_default();
+        let mut text = String::new();
+        for line in old.lines() {
+            if !lines
+                .lines()
+                .any(|new| new.split('=').next() == line.split('=').next())
+            {
+                text.push_str(line);
+                text.push('\n');
+            }
+        }
+        text.push_str(lines);
         let _ = p.parent().map(std::fs::create_dir_all);
-        let _ = std::fs::write(
-            p,
-            format!(
-                "music={}\neffects={}\n",
-                on(MUSIC.load(Relaxed)),
-                on(EFFECTS.load(Relaxed))
-            ),
-        );
+        let _ = std::fs::write(p, text);
     }
 }
 

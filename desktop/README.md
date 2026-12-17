@@ -21,6 +21,14 @@ Choose Relaxed, Standard or Veteran on the welcome screen. The selected difficul
 
 Recruitment compounds at a base rate of 7.5% per game day, calculated in 20 steps. Each of the first 10 barracks adds one percentage point. Depleted armies recruit at least 1.4% of total population per day until the military target is reached. The starting target is 48% or 6,000 troops. Economy shows the current target and supply constraints. Soldiers count toward population and reduce the workforce. Food and gold shortages cause desertion.
 
+## Accessibility and controls
+
+During a match, press Escape and choose **Accessibility**. Click the palette to cycle between Original, Deuteranopia / Protanopia and Tritanopia. The choice follows each realm on the map, minimap, banners and match report. Turn on **Strong borders** for wider, high-contrast territory outlines independent of hue. Hover over a line in the match report to read the nearest realm and its territory share.
+
+**Interface scale** cycles through Auto and 75%–200% in 25-point steps. Auto uses the window’s DPI-adjusted size. The HUD and menus each cap the requested scale to fit the window.
+
+**Escape → Controls** lists the current bindings for camera movement, panels, placement (including B for roads), pause, speed, home, recall and survey grid. Click an action, then press a letter (except M), digit, arrow, Space or Tab. If a key is taken, the screen names the conflicting action; pick a different key or press Escape to cancel. **Reset defaults** restores only the bindings. Changes are local and saved automatically in the same settings file as audio on desktop, or in browser local storage when available.
+
 ## Grand campaigns and experimental eras
 
 The islands retain their familiar outline but now have 100 times the territory: 129,600,000 tiles, of which 62,546,900 are land. Each tile can be captured separately. The first 2,500 tiles form the productive core; frontier farmland contributes at 1/30 of the core rate to housing, harvests and growth. Click near a capital dot on the minimap to snap to it. Scroll out for the strategic atlas. Lighting changes with the moving sun on terrain, waves and buildings.

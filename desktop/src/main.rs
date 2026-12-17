@@ -5,6 +5,7 @@ mod geography {
     include!("atlas.rs");
     include!(concat!(env!("OUT_DIR"), "/geography.rs"));
 }
+mod access;
 mod world;
 #[cfg(target_arch = "wasm32")]
 mod web {
@@ -62,6 +63,8 @@ struct App {
     era_seen: usize,
     force: usize,
     panel: usize,
+    capture: Option<usize>,
+    binding_note: String,
     notice: String,
     until: f64,
     focus: Vec3,
@@ -127,6 +130,7 @@ impl Place {
 }
 fn mini(g: &Game) -> Vec<u8> {
     let mut pixels = Vec::with_capacity(240 * 150 * 4);
+    let borders = access::current().borders;
     for z in 0..150 {
         for x in 0..240 {
             let tile = z * (H / 150) * W + x * (W / 240);
@@ -148,6 +152,11 @@ fn mini(g: &Game) -> Vec<u8> {
                     (false, true) => rgb(0xf0d79a),
                     _ => rgb(0xb1b480),
                 }
+            } else if borders
+                && ((x > 0 && g.tiles[tile - W / 240] != id)
+                    || (z > 0 && g.tiles[tile - W * (H / 150)] != id))
+            {
+                WHITE
             } else {
                 team(id as usize)
             };
@@ -180,6 +189,8 @@ impl App {
             era_seen: 0,
             force: 35,
             panel: 7,
+            capture: None,
+            binding_note: String::new(),
             notice: String::new(),
             until: 0.,
             focus: coord(CAPITALS[0]),
@@ -403,8 +414,9 @@ impl App {
         self.yaw = offset.x.atan2(offset.z) - 0.68;
         self.focus += offset * 0.22;
         self.say(&format!(
-            "{} built • H for regional view",
-            ["Farm", "Town", "Market", "Barracks"][kind]
+            "{} built • {} for regional view",
+            ["Farm", "Town", "Market", "Barracks"][kind],
+            access::current().hint(KeyCode::H)
         ))
     }
     fn host(&mut self, online: bool) {
@@ -818,7 +830,12 @@ impl App {
         }
     }
     fn camera(&mut self, dt: f32) -> Camera3D {
-        if is_key_pressed(KeyCode::Escape) && self.placing.is_some() {
+        if matches!(self.panel, 9 | 10) && is_key_pressed(KeyCode::Escape) {
+            if self.capture.take().is_none() {
+                self.enter(3);
+            }
+            self.binding_note.clear();
+        } else if is_key_pressed(KeyCode::Escape) && self.placing.is_some() {
             self.placing = None;
             self.say("Placement cancelled");
         } else if is_key_pressed(KeyCode::Escape) {
@@ -830,7 +847,7 @@ impl App {
                 0
             })
         }
-        if is_key_pressed(KeyCode::F11) {
+        if self.capture.is_none() && is_key_pressed(KeyCode::F11) {
             self.full = !self.full;
             set_fullscreen(self.full)
         }
@@ -872,12 +889,14 @@ impl App {
             };
         }
         if self.panel < 3 || self.panel == 8 {
-            if is_key_pressed(KeyCode::Key4) {
+            let keys = access::current();
+            if is_key_pressed(keys.key(KeyCode::Key4)) {
                 self.panel = 8
             }
             let axis = |a, b| is_key_down(a) as i32 as f32 - is_key_down(b) as i32 as f32;
-            self.yaw += axis(KeyCode::E, KeyCode::Q) * dt * 1.35;
-            self.tilt = (self.tilt + axis(KeyCode::T, KeyCode::G) * dt).clamp(0.04, 1.52);
+            self.yaw += axis(keys.key(KeyCode::E), keys.key(KeyCode::Q)) * dt * 1.35;
+            self.tilt = (self.tilt + axis(keys.key(KeyCode::T), keys.key(KeyCode::G)) * dt)
+                .clamp(0.04, 1.52);
             let wheel = mouse_wheel().1.clamp(-2., 2.);
             if is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift) {
                 if wheel != 0. {
@@ -902,9 +921,9 @@ impl App {
             let rot = Quat::from_rotation_y(self.yaw);
             self.focus +=
                 rot * vec3(
-                    axis(KeyCode::D, KeyCode::A),
+                    axis(keys.key(KeyCode::D), keys.key(KeyCode::A)),
                     0.,
-                    axis(KeyCode::S, KeyCode::W),
+                    axis(keys.key(KeyCode::S), keys.key(KeyCode::W)),
                 ) * dt
                     * self.distance
                     * 0.55;
@@ -942,7 +961,7 @@ impl App {
             }
             self.focus.x = self.focus.x.clamp(0., W as f32);
             self.focus.z = self.focus.z.clamp(0., H as f32);
-            if is_key_pressed(KeyCode::H) {
+            if is_key_pressed(keys.key(KeyCode::H)) {
                 self.home()
             }
             if is_key_pressed(KeyCode::M) {
@@ -951,29 +970,33 @@ impl App {
                 audio::save();
                 self.say(if on { "Music on" } else { "Music off" })
             }
-            if is_key_pressed(KeyCode::Space) {
+            if is_key_pressed(keys.key(KeyCode::Space)) {
                 self.toggle()
             }
-            if is_key_pressed(KeyCode::Tab) {
+            if is_key_pressed(keys.key(KeyCode::Tab)) {
                 self.faster()
             }
-            if is_key_pressed(KeyCode::R) {
+            if is_key_pressed(keys.key(KeyCode::R)) {
                 self.order("recall", 0, 0)
             }
             for (key, mode) in [
-                (KeyCode::F, Place::Fort),
-                (KeyCode::P, Place::Port),
-                (KeyCode::N, Place::Warship),
-                (KeyCode::Y, Place::Route),
-                (KeyCode::B, Place::Road),
+                (keys.key(KeyCode::F), Place::Fort),
+                (keys.key(KeyCode::P), Place::Port),
+                (keys.key(KeyCode::N), Place::Warship),
+                (keys.key(KeyCode::Y), Place::Route),
+                (keys.key(KeyCode::B), Place::Road),
             ] {
                 if is_key_pressed(key) && self.game.realms[self.id].area > 0 {
                     self.place(mode)
                 }
             }
-            for (i, key) in [KeyCode::Key1, KeyCode::Key2, KeyCode::Key3]
-                .iter()
-                .enumerate()
+            for (i, key) in [
+                keys.key(KeyCode::Key1),
+                keys.key(KeyCode::Key2),
+                keys.key(KeyCode::Key3),
+            ]
+            .iter()
+            .enumerate()
             {
                 if is_key_pressed(*key) {
                     self.panel = i
@@ -1071,6 +1094,7 @@ impl App {
 }
 #[macroquad::main(conf)]
 async fn main() {
+    access::load();
     audio::load();
     audio::start();
     let mut world = World::new();
@@ -1362,48 +1386,53 @@ async fn main() {
                 world.fast = true;
             }
         }
-        if is_key_pressed(KeyCode::F2) {
-            auto = false;
-            world.fast = !world.fast;
-            show_fps = true;
+        if a.panel != 9 {
+            a.capture = None;
+            a.binding_note.clear();
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        if is_key_pressed(KeyCode::F4) {
-            auto = false;
-            world.trace = world.fast || !world.trace;
-            world.fast = false;
-            show_fps = true;
+        if a.capture.is_none() {
+            if is_key_pressed(KeyCode::F2) {
+                auto = false;
+                world.fast = !world.fast;
+                show_fps = true;
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            if is_key_pressed(KeyCode::F4) {
+                auto = false;
+                world.trace = world.fast || !world.trace;
+                world.fast = false;
+                show_fps = true;
+            }
+            if is_key_pressed(KeyCode::F6) && a.panel == 0 {
+                photo = !photo;
+            }
+            if a.panel != 0 {
+                photo = false;
+            }
+            if (a.panel < 3 || a.panel == 8) && is_key_pressed(access::current().key(KeyCode::X)) {
+                world.grid = !world.grid;
+                a.say(if world.grid {
+                    "Survey grid • 24 tiles between centers"
+                } else {
+                    "Survey grid hidden"
+                });
+            }
+            if is_key_pressed(KeyCode::F7) {
+                world.lighting = (world.lighting + 1) % 5;
+                a.say(
+                    [
+                        "Moving sun",
+                        "Golden hour",
+                        "High noon",
+                        "Sunset",
+                        "Blue hour",
+                    ][world.lighting],
+                );
+            }
+            if is_key_pressed(KeyCode::F3) {
+                show_fps = !show_fps;
+            }
         }
-        if is_key_pressed(KeyCode::F6) && a.panel == 0 {
-            photo = !photo;
-        }
-        if a.panel != 0 {
-            photo = false;
-        }
-        if a.panel < 3 && is_key_pressed(KeyCode::X) {
-            world.grid = !world.grid;
-            a.say(if world.grid {
-                "Survey grid • 24 tiles between centers"
-            } else {
-                "Survey grid hidden"
-            });
-        }
-        if is_key_pressed(KeyCode::F7) {
-            world.lighting = (world.lighting + 1) % 5;
-            a.say(
-                [
-                    "Moving sun",
-                    "Golden hour",
-                    "High noon",
-                    "Sunset",
-                    "Blue hour",
-                ][world.lighting],
-            );
-        }
-        if is_key_pressed(KeyCode::F3) {
-            show_fps = !show_fps;
-        }
-
         if a.ground.0.is_empty() {
             a.ground = world.heights.clone();
             a.game.resync = true;
@@ -1557,7 +1586,7 @@ async fn main() {
             }
         }
         set_default_camera();
-        if is_key_pressed(KeyCode::F8) {
+        if a.capture.is_none() && is_key_pressed(KeyCode::F8) {
             if let Ok(dir) = std::env::var("FRONT_SCREENSHOTS") {
                 get_screen_data().export_png(&format!("{dir}/front-view.png"))
             }

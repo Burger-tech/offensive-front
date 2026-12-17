@@ -91,7 +91,15 @@ impl Ui<'_> {
         let sz = if label.len() > 7 { 12. } else { 13. };
         let width = measure_text(label, Some(self.title), 40, sz / 40.).width;
         engraved(self.title, label, x + 44. - width / 2., y + 69., sz, ink);
-        self.text(&(index + 1).to_string(), x + 8., y + 23., 12., FAINT);
+        let key = access::current()
+            .hint([KeyCode::Key1, KeyCode::Key2, KeyCode::Key3, KeyCode::Key4][index]);
+        self.text(
+            &key,
+            x + 5.,
+            y + 19.,
+            if key.len() > 2 { 9. } else { 12. },
+            FAINT,
+        );
         if hover && self.click {
             crate::audio::play(crate::audio::Sfx::Click);
             return true;

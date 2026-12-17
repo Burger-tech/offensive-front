@@ -1,4 +1,4 @@
-use crate::{game::*, world::*, App, Place};
+use crate::{access, game::*, world::*, App, Place};
 use macroquad::prelude::*;
 #[path = "regalia.rs"]
 mod regalia;
@@ -59,9 +59,10 @@ impl<'a> Ui<'a> {
         self.text(s, x - self.width_of(s, size) / 2., y, size, c)
     }
     pub fn new(body: &'a Font, title: &'a Font, regalia: &'a Texture2D) -> Self {
-        let s = (screen_width() / 1280.)
-            .min(screen_height() / 760.)
-            .min(1.5);
+        Self::scaled(body, title, regalia, false)
+    }
+    fn scaled(body: &'a Font, title: &'a Font, regalia: &'a Texture2D, modal: bool) -> Self {
+        let s = access::current().factor(screen_width(), screen_height(), modal);
         let w = screen_width() / s;
         let h = screen_height() / s;
         let mut camera = Camera2D::from_display_rect(Rect::new(0., 0., w, h));
@@ -128,7 +129,8 @@ impl<'a> Ui<'a> {
                 engraved(f, s, x + (w - tw) / 2., y + 25., sz, ink)
             }
         } else {
-            self.center(s, x + w / 2., y + 25., 18., ink)
+            let size = 18. * ((w - 18.) / self.width_of(s, 18.)).min(1.);
+            self.center(s, x + w / 2., y + 25., size, ink)
         }
         if hover && self.click {
             crate::audio::play(crate::audio::Sfx::Click)
@@ -846,7 +848,10 @@ impl<'a> Ui<'a> {
         let tx = x + 403.;
         self.text("ATTACK FORCE", tx, y + 27., 13., FAINT);
         self.text(&format!("{}%", a.force), tx + 130., y + 28., 19., GOLD);
-        a.force = self.slider(tx, y + 45., 179., a.force, 5, 95);
+        let force = self.slider(tx, y + 45., 179., a.force, 5, 95);
+        if !pause_menu {
+            a.force = force;
+        }
         self.text(
             &format!(
                 "{} troops",
@@ -874,7 +879,13 @@ impl<'a> Ui<'a> {
                 13.,
                 FAINT,
             );
-            self.text("R  all", 206., top + 19., 13., FAINT);
+            self.text(
+                &format!("{}  all", access::current().hint(KeyCode::R)),
+                176.,
+                top + 19.,
+                13.,
+                FAINT,
+            );
             for (k, &(target, enemy, budget)) in waves.iter().enumerate() {
                 let ry = top + 26. + k as f32 * 30.;
                 let row = self.area(20., ry, 196., 26.);
@@ -1054,17 +1065,21 @@ impl<'a> Ui<'a> {
             } else if get_time() < a.until {
                 a.notice.clone()
             } else if a.paused {
-                "Select land to advance    /    Space to play".into()
+                format!(
+                    "Select land to advance    /    {} to play",
+                    access::current().hint(KeyCode::Space)
+                )
             } else if !r.waves.is_empty() {
                 format!(
-                    "{} {}   •   {} troops committed   /   R recalls all",
+                    "{} {}   •   {} troops committed   /   {} recalls all",
                     r.waves.len(),
                     if r.waves.len() == 1 {
                         "front"
                     } else {
                         "fronts"
                     },
-                    r.army - r.free()
+                    r.army - r.free(),
+                    access::current().hint(KeyCode::R)
                 )
             } else if r.area == 0 {
                 "Your capital fell   /   Spectating".into()
@@ -1105,18 +1120,18 @@ impl<'a> Ui<'a> {
                     ),
                     ("Barracks", "+1% growth (max 10), +6.5% defense".into()),
                     (
-                        "Fort   F",
+                        &format!("Fort   {}", access::current().hint(KeyCode::F)),
                         "On your land • attackers pay 2.5×, half speed".into(),
                     ),
                     (
-                        "Port   P",
+                        &format!("Port   {}", access::current().hint(KeyCode::P)),
                         format!(
                             "On your coast • +{} trade routes, builds warships",
                             ROUTES_PER_PORT
                         ),
                     ),
                     (
-                        "Warship   N",
+                        &format!("Warship   {}", access::current().hint(KeyCode::N)),
                         format!("On open water • guns reach {} tiles", GUN_RANGE),
                     ),
                 ];
@@ -1251,8 +1266,113 @@ impl<'a> Ui<'a> {
             }
         }
         if pause_menu {
-            self.click = is_mouse_button_released(MouseButton::Left);
+            *self = Self::scaled(self.body, self.title, self.regalia, true);
             self.menu(a, font)
+        }
+    }
+    fn accessibility(&mut self, a: &mut App, x: f32, y: f32) {
+        let mut prefs = access::current();
+        let left = x + 32.;
+        self.text("REALM PALETTE", left, y + 94., 15., FAINT);
+        if self.button(access::PALETTES[prefs.palette], left, y + 107., 442., false) {
+            prefs.palette = (prefs.palette + 1) % access::PALETTES.len();
+        }
+        for id in 1..=N {
+            draw_rectangle(left + 32. * (id - 1) as f32, y + 163., 26., 24., team(id));
+        }
+        if self.button(
+            if prefs.borders {
+                "Strong borders: on"
+            } else {
+                "Strong borders: off"
+            },
+            left,
+            y + 206.,
+            442.,
+            prefs.borders,
+        ) {
+            prefs.borders = !prefs.borders;
+        }
+        self.text("INTERFACE SCALE", left, y + 283., 15., FAINT);
+        let label = if prefs.scale == 0 {
+            "Auto".into()
+        } else {
+            format!("{}%", prefs.scale)
+        };
+        if self.button(&label, left, y + 296., 442., false) {
+            let i = access::SCALES
+                .iter()
+                .position(|&n| n == prefs.scale)
+                .unwrap();
+            prefs.scale = access::SCALES[(i + 1) % access::SCALES.len()];
+        }
+        self.text(
+            "Click to cycle. Scale is capped to fit the window.",
+            left,
+            y + 368.,
+            17.,
+            FAINT,
+        );
+        let previous = access::current();
+        if prefs != previous {
+            prefs.save();
+            // A local color change must not cause a full multiplayer resync.
+            if prefs.palette != previous.palette || prefs.borders != previous.borders {
+                a.mini.update_from_bytes(240, 150, &crate::mini(&a.game));
+            }
+        }
+        if self.button("Back", left, y + 421., 442., true) {
+            a.enter(3)
+        }
+    }
+    fn controls(&mut self, a: &mut App, x: f32, y: f32) {
+        let mut prefs = access::current();
+        if let (Some(i), Some(k)) = (a.capture, get_last_key_pressed()) {
+            match prefs.bind(i, k) {
+                Ok(()) => {
+                    prefs.save();
+                    a.capture = None;
+                    a.binding_note.clear();
+                }
+                Err(note) => a.binding_note = note,
+            }
+        }
+        let note = if !a.binding_note.is_empty() {
+            &a.binding_note
+        } else if a.capture.is_some() {
+            "Press a new key or Escape to cancel"
+        } else {
+            "Select an action to change its key"
+        };
+        self.text(note, x + 32., y + 86., 16., FAINT);
+        for (i, (_, label)) in access::ACTIONS.iter().enumerate() {
+            let selected = Some(i) == a.capture;
+            let key = if selected {
+                "...".into()
+            } else {
+                access::name(prefs.keys[i])
+            };
+            if self.button(
+                &format!("{label} : {key}"),
+                x + 32. + 150. * (i / 8) as f32,
+                y + 97. + 42. * (i % 8) as f32,
+                142.,
+                selected,
+            ) {
+                a.capture = Some(i);
+                a.binding_note.clear();
+            }
+        }
+        if self.button("Reset defaults", x + 332., y + 349., 142., false) {
+            prefs.keys = access::Options::default().keys;
+            prefs.save();
+            a.capture = None;
+            a.binding_note.clear();
+        }
+        if self.button("Back", x + 332., y + 391., 142., false) {
+            a.capture = None;
+            a.binding_note.clear();
+            a.enter(3)
         }
     }
     fn menu(&mut self, a: &mut App, font: &Font) {
@@ -1266,6 +1386,8 @@ impl<'a> Ui<'a> {
             4 if cfg!(target_arch = "wasm32") => "Online multiplayer",
             4 => "Multiplayer",
             5 => "Field guide",
+            9 => "Controls",
+            10 => "Accessibility",
             6 if a.game.winner == a.id => "Victory",
             6 => "Match complete",
             _ => "Offensive Front",
@@ -1282,7 +1404,11 @@ impl<'a> Ui<'a> {
                 ..Default::default()
             },
         );
-        if a.panel == 6 {
+        if a.panel == 9 {
+            self.controls(a, x, y);
+        } else if a.panel == 10 {
+            self.accessibility(a, x, y);
+        } else if a.panel == 6 {
             self.summary(a, x, y);
         } else if a.panel == 3 {
             self.text(
@@ -1308,6 +1434,18 @@ impl<'a> Ui<'a> {
             .enumerate()
             {
                 let by = y + 119. + i as f32 * 54.;
+                if i == 3 {
+                    if self.button(s, x + 32., by, 142., false) {
+                        a.enter(5)
+                    }
+                    if self.button("Controls", x + 182., by, 142., false) {
+                        a.enter(9)
+                    }
+                    if self.button("Accessibility", x + 332., by, 142., false) {
+                        a.enter(10)
+                    }
+                    continue;
+                }
                 if i == 4 {
                     use std::sync::atomic::Ordering::Relaxed;
                     let music = crate::audio::MUSIC.load(Relaxed);
@@ -1350,7 +1488,6 @@ impl<'a> Ui<'a> {
                             a.full = full
                         }
                         2 => a.enter(4),
-                        3 => a.enter(5),
                         _ => a.quit = true,
                     }
                 }
@@ -1468,24 +1605,66 @@ impl<'a> Ui<'a> {
                 a.panel = if a.welcome { 7 } else { 0 }
             }
         } else {
+            let hint = |k| access::current().hint(k);
             for (i, s) in [
                 "1h: 55% or all capitals. 2h: most land wins.",
                 "Click frontiers for six fronts; far shores send fleets.",
-                "F fort   /   P port   /   N warship   /   Y trade route",
+                &format!(
+                    "{} fort / {} port / {} warship / {} trade route",
+                    hint(KeyCode::F),
+                    hint(KeyCode::P),
+                    hint(KeyCode::N),
+                    hint(KeyCode::Y)
+                ),
                 "Click open water to move your nearest warship.",
-                "B   Draw a road from your land to a partner.",
+                &format!(
+                    "{}   Draw a road from your land to a partner.",
+                    hint(KeyCode::B)
+                ),
                 "Shift + Wheel  or  [ ]     Adjust attack force",
-                "WASD or drag     Pan      /      Wheel     Zoom",
-                "Q / E     Orbit      /      T / G     Tilt      /      H     Home",
-                "1–4   Orders, build, economy, trade",
-                "Space     Pause      /      Tab     Change speed",
+                &format!(
+                    "{} {} {} {} or drag   Pan   /   Wheel   Zoom",
+                    hint(KeyCode::W),
+                    hint(KeyCode::A),
+                    hint(KeyCode::S),
+                    hint(KeyCode::D)
+                ),
+                &format!(
+                    "{} / {} Orbit   /   {} / {} Tilt   /   {} Home",
+                    hint(KeyCode::Q),
+                    hint(KeyCode::E),
+                    hint(KeyCode::T),
+                    hint(KeyCode::G),
+                    hint(KeyCode::H)
+                ),
+                &format!(
+                    "{} / {} / {} / {}   Conquer, build, economy, trade",
+                    hint(KeyCode::Key1),
+                    hint(KeyCode::Key2),
+                    hint(KeyCode::Key3),
+                    hint(KeyCode::Key4)
+                ),
+                &format!(
+                    "{}     Pause      /      {}     Change speed",
+                    hint(KeyCode::Space),
+                    hint(KeyCode::Tab)
+                ),
                 "Escape  Menu   /   F11  Fullscreen   /   M  Music",
-                "X  Grid   /   F2  Quality   /   F6  Photo   /   F7  Light",
+                &format!(
+                    "{}  Grid   /   F2  Quality   /   F6  Photo   /   F7  Light",
+                    hint(KeyCode::X)
+                ),
             ]
             .iter()
             .enumerate()
             {
-                self.text(s, x + 32., y + 103. + i as f32 * 28., 18., WHITE)
+                self.text(
+                    s,
+                    x + 32.,
+                    y + 103. + i as f32 * 28.,
+                    18. * (442. / self.width_of(s, 18.)).min(1.),
+                    WHITE,
+                )
             }
             if self.button("Back", x + 32., y + 429., 442., true) {
                 a.panel = if a.welcome { 7 } else { 3 }
@@ -1665,7 +1844,11 @@ impl Ui<'_> {
         if me.routes.is_empty() {
             for (k, line) in [
                 "No routes yet.",
-                "B: draw a road. Y: automatically connect capitals",
+                &format!(
+                    "{}: draw a road. {}: auto-connect capitals",
+                    access::current().hint(KeyCode::B),
+                    access::current().hint(KeyCode::Y)
+                ),
                 "or ports. Drag a road from your own territory to",
                 "a partner, or click to place individual bends.",
                 "Longer routes pay more per delivery, and partners",
@@ -1727,7 +1910,7 @@ impl Ui<'_> {
             a.order("close", p, 0)
         }
         if self.button(
-            "Auto route   Y",
+            &format!("Auto route   {}", access::current().hint(KeyCode::Y)),
             x,
             y + 330.,
             146.,
@@ -1735,10 +1918,22 @@ impl Ui<'_> {
         ) {
             a.place(Place::Route)
         }
-        if self.button("Draw road   B", x + 156., y + 330., 146., false) {
+        if self.button(
+            &format!("Draw road   {}", access::current().hint(KeyCode::B)),
+            x + 156.,
+            y + 330.,
+            146.,
+            false,
+        ) {
             a.place(Place::Road)
         }
-        if self.button("Build port   P", x + 312., y + 330., 146., false) {
+        if self.button(
+            &format!("Build port   {}", access::current().hint(KeyCode::P)),
+            x + 312.,
+            y + 330.,
+            146.,
+            false,
+        ) {
             a.place(Place::Port)
         }
     }
@@ -2285,6 +2480,12 @@ impl Ui<'_> {
         let n = a.history.len();
         if n >= 2 {
             let px = |i: usize| cx + 6. + i as f32 / (n - 1) as f32 * (cw - 12.);
+            // Identify lines without relying on the ability to distinguish all 14 hues.
+            let sample = (((self.mouse.x - cx - 6.) / (cw - 12.)).clamp(0., 1.) * (n - 1) as f32)
+                .round() as usize;
+            let hovered = Rect::new(cx, cy, cw, ch).contains(self.mouse);
+            let mut nearest = None;
+            let mut distance = f32::MAX;
             let mut order: Vec<usize> = (1..=N).collect();
             order.sort_by_key(|&r| (r == a.id || r == win, r));
             for r in order {
@@ -2292,9 +2493,14 @@ impl Ui<'_> {
                 if best < 0.025 && r != a.id {
                     continue;
                 }
-                let thick = if r == a.id || r == win { 3. } else { 1.5 };
+                let gap = (self.mouse.y - py(a.history[sample][r])).abs();
+                if hovered && gap <= distance {
+                    nearest = Some(r);
+                    distance = gap;
+                }
+                let thick = if r == a.id || r == win { 3. } else { 2. };
                 let mut c = team(r);
-                if r != a.id && r != win {
+                if r != a.id && r != win && access::current().palette == 0 {
                     c.a = 0.55
                 }
                 for i in 1..n {
@@ -2307,6 +2513,22 @@ impl Ui<'_> {
                         c,
                     )
                 }
+            }
+            if let Some(r) = nearest {
+                let value = a.history[sample][r];
+                let sx = px(sample);
+                draw_line(sx, cy, sx, cy + ch, 1., FAINT);
+                draw_circle(sx, py(value), 6., WHITE);
+                draw_circle(sx, py(value), 4., team(r));
+                let label = format!("{}  {:.1}%", NAMES[r], 100. * value);
+                let width = self.width_of(&label, 15.) + 18.;
+                let left = if sx < cx + cw / 2. {
+                    sx + 10.
+                } else {
+                    sx - width - 10.
+                };
+                draw_rectangle(left, cy + 8., width, 26., rgb(0x162637));
+                self.text(&label, left + 9., cy + 26., 15., WHITE);
             }
         }
         let me = &a.game.realms[a.id];

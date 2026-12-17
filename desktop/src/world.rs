@@ -28,10 +28,22 @@ pub fn rgb(c: u32) -> Color {
     Color::from_rgba((c >> 16) as u8, (c >> 8) as u8, c as u8, 255)
 }
 pub fn team(i: usize) -> Color {
-    rgb([
-        0x9da787, 0x3299ed, 0xee5145, 0x1fce85, 0xffbc2c, 0xb45aff, 0xff8744, 0x19cede, 0xef6098,
-        0x7378ff, 0x95dc2a, 0xd69558, 0x00add6, 0xd74320, 0xb77cca,
-    ][i])
+    // Fixed realm identity; optimize separation under red/green or blue/yellow loss.
+    let palette = match crate::access::current().palette {
+        1 => [
+            0x9da787, 0x5d58fb, 0xff6334, 0x05b0c4, 0xde0107, 0x728efe, 0xaf506e, 0x4f94d0,
+            0x5d771a, 0xc701b9, 0x13ae70, 0x0571c9, 0xd27ea3, 0x779e33, 0xd24a9c,
+        ],
+        2 => [
+            0x9da787, 0x335ff7, 0xff6334, 0x903afc, 0xc68106, 0x06a9f3, 0xc6420b, 0xec2ffd,
+            0x8d6814, 0xc309d2, 0x4b7c0d, 0xa368b9, 0x779e33, 0xc275f4, 0x1a9f95,
+        ],
+        _ => [
+            0x9da787, 0x3299ed, 0xee5145, 0x1fce85, 0xffbc2c, 0xb45aff, 0xff8744, 0x19cede,
+            0xef6098, 0x7378ff, 0x95dc2a, 0xd69558, 0x00add6, 0xd74320, 0xb77cca,
+        ],
+    };
+    rgb(palette[i])
 }
 // Opaque model batches use the alpha byte to mark light-emitting surfaces.
 fn luminous(hex: u32) -> Color {
@@ -278,6 +290,7 @@ pub struct World {
     counts: Vec<[i64; 4]>,
     land: Batch,
     models: Vec<(Vec3, Batch)>,
+    palette: Option<usize>,
     pub(super) outcrops: Vec<(Vec3, Vec3, i32)>,
     pub heights: Heights,
     tex: Texture2D,
@@ -454,11 +467,8 @@ impl World {
                 }
             }
         }
-        for (j, &i) in CAPITALS.iter().enumerate() {
+        for &i in &CAPITALS {
             shadow(coord(i), 16., 17.);
-            models[sector(i)]
-                .1
-                .keep(coord(i) + Vec3::Y * heights[i], team(j + 1))
         }
         let pixels: Vec<u8> = d
             .iter()
@@ -621,6 +631,7 @@ impl World {
                     UniformDesc::new("keep", UniformType::Float2),
                     UniformDesc::new("photo", UniformType::Float1),
                     UniformDesc::new("grid", UniformType::Float1),
+                    UniformDesc::new("strongBorders", UniformType::Float1),
                     UniformDesc::new("fast", UniformType::Float1),
                     UniformDesc::new("eye", UniformType::Float3),
                 ],
@@ -698,6 +709,7 @@ impl World {
             counts: vec![],
             land,
             models,
+            palette: None,
             outcrops,
             fast: false,
             photo: false,
@@ -727,6 +739,20 @@ impl World {
         }
     }
     pub fn update(&mut self, g: &Game, focus: Vec3, distance: f32) {
+        // Keep capital meshes separate from static vegetation for live recoloring.
+        let palette = crate::access::current().palette;
+        let changed = self.palette != Some(palette);
+        if changed {
+            if self.palette.is_some() {
+                self.models.truncate(self.models.len() - CAPITALS.len());
+            }
+            self.palette = Some(palette);
+            for (j, &i) in CAPITALS.iter().enumerate() {
+                let mut batch = Batch(vec![]);
+                batch.keep(coord(i) + Vec3::Y * self.heights[i], team(j + 1));
+                self.models.push((coord(i), batch));
+            }
+        }
         // Cache nearby districts at one of two detail levels. Hysteresis keeps
         // small camera motions from rebuilding the meshes and shadow atlas.
         let mut close = 0u16;
@@ -754,7 +780,11 @@ impl World {
                 r.build
             })
             .collect();
-        if counts != self.counts || close != self.close_districts || self.low_detail != self.fast {
+        if changed
+            || counts != self.counts
+            || close != self.close_districts
+            || self.low_detail != self.fast
+        {
             self.low_detail = self.fast;
             self.close_districts = close;
             #[cfg(not(target_arch = "wasm32"))]
@@ -794,7 +824,7 @@ impl World {
             })
             .collect();
         let reset = self.origin.is_none() || g.resync;
-        if reset {
+        if changed || reset {
             for (i, p) in self.pixels.chunks_exact_mut(4).enumerate() {
                 let id = g.tiles[center(i)] as usize;
                 if id != 255 {
@@ -829,7 +859,7 @@ impl World {
                 .filter(|r| r.road)
                 .map(|r| &r.path)
         };
-        if reset || self.origin != Some((x, z)) || !roads().eq(self.roads.iter()) {
+        if changed || reset || self.origin != Some((x, z)) || !roads().eq(self.roads.iter()) {
             self.origin = Some((x, z));
             self.roads = roads().cloned().collect();
             for (row, buf) in self.local.chunks_exact_mut(DETAIL * 4).enumerate() {
@@ -1700,6 +1730,10 @@ impl World {
         self.material.set_uniform("sun", self.sun(t));
         self.props.set_uniform("sun", self.sun(t));
         self.material.set_uniform("clock", t);
+        self.material.set_uniform(
+            "strongBorders",
+            crate::access::current().borders as u8 as f32,
+        );
         self.material.set_uniform(
             "grid",
             if self.grid && !self.photo {
