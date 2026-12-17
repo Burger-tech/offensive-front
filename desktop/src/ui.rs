@@ -1531,7 +1531,8 @@ impl Ui<'_> {
                 128.,
                 a.game.difficulty == i,
             ) {
-                a.game.difficulty = i
+                a.game.difficulty = i;
+                crate::settings::set("difficulty", i);
             }
         }
         self.text(
@@ -1557,6 +1558,7 @@ impl Ui<'_> {
             a.game.eras,
         ) {
             a.game.eras = !a.game.eras;
+            crate::settings::set_flag("eras", a.game.eras);
         }
         if self.button("Start campaign", left, y + 342., 401., true)
             || is_key_pressed(KeyCode::Enter)

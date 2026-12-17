@@ -42,11 +42,24 @@
     front_random(ptr, len) {
       crypto.getRandomValues(new Uint8Array(wasm_memory.buffer, ptr, len));
     },
-    front_settings(value) {
+    front_settings_load(ptr, capacity) {
       try {
-        if (value >= 0) localStorage.setItem('front.audio', value);
-        return Number(localStorage.getItem('front.audio') ?? 3);
-      } catch { return 3; }
+        let text = localStorage.getItem('front.settings');
+        if (text === null) {
+          // Older browser builds stored just the two audio flags.
+          const bits = Number(localStorage.getItem('front.audio') ?? 3);
+          text = `music=${bits & 1 ? 'on' : 'off'}\neffects=${bits & 2 ? 'on' : 'off'}\n`;
+        }
+        const bytes = new TextEncoder().encode(text);
+        if (bytes.length <= capacity) new Uint8Array(wasm_memory.buffer, ptr, capacity).set(bytes);
+        return bytes.length;
+      } catch { return 0; }
+    },
+    front_settings_save(ptr, len) {
+      try {
+        const bytes = new Uint8Array(wasm_memory.buffer, ptr, len);
+        localStorage.setItem('front.settings', new TextDecoder().decode(bytes));
+      } catch { /* Storage may be blocked or full. */ }
     },
     front_frame(steps, eras, welcome) {
       if (!ready) { ready = true; loading.hidden = true; canvas.focus(); }

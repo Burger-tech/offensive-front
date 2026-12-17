@@ -56,20 +56,6 @@ fn drain(rx: &mpsc::Receiver<Sfx>, bank: &Bank, mixer: &mut Mixer) {
 #[cfg(target_arch = "wasm32")]
 mod web {
     use super::*;
-    #[link(wasm_import_module = "env")]
-    extern "C" {
-        fn front_settings(value: i32) -> i32;
-    }
-    pub fn load() {
-        let bits = unsafe { front_settings(-1) };
-        MUSIC.store(bits & 1 != 0, Relaxed);
-        EFFECTS.store(bits & 2 != 0, Relaxed);
-    }
-    pub fn save() {
-        unsafe {
-            front_settings(MUSIC.load(Relaxed) as i32 + 2 * EFFECTS.load(Relaxed) as i32);
-        }
-    }
     struct Output {
         bank: Bank,
         mixer: Mixer,
@@ -102,7 +88,7 @@ mod web {
     }
 }
 #[cfg(target_arch = "wasm32")]
-pub use web::{load, save, start};
+pub use web::start;
 #[cfg(not(target_arch = "wasm32"))]
 pub fn start() {
     let (tx, rx) = mpsc::channel();
@@ -588,47 +574,14 @@ mod backend {
     }
 }
 
-/// Persist the two toggles between sessions.
-#[cfg(not(target_arch = "wasm32"))]
-fn settings_path() -> Option<std::path::PathBuf> {
-    let base = if cfg!(windows) {
-        std::env::var_os("APPDATA").map(|p| std::path::PathBuf::from(p).join("OffensiveFront"))
-    } else {
-        std::env::var_os("XDG_CONFIG_HOME")
-            .map(std::path::PathBuf::from)
-            .or_else(|| {
-                std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config"))
-            })
-            .map(|p| p.join("offensive-front"))
-    };
-    base.map(|b| b.join("settings.txt"))
-}
-#[cfg(not(target_arch = "wasm32"))]
 pub fn load() {
-    if let Some(s) = settings_path().and_then(|p| std::fs::read_to_string(p).ok()) {
-        for line in s.lines() {
-            match line.trim() {
-                "music=off" => MUSIC.store(false, Relaxed),
-                "effects=off" => EFFECTS.store(false, Relaxed),
-                _ => {}
-            }
-        }
-    }
+    MUSIC.store(crate::settings::flag("music", true), Relaxed);
+    EFFECTS.store(crate::settings::flag("effects", true), Relaxed);
 }
-#[cfg(not(target_arch = "wasm32"))]
+
 pub fn save() {
-    if let Some(p) = settings_path() {
-        let on = |b: bool| if b { "on" } else { "off" };
-        let _ = p.parent().map(std::fs::create_dir_all);
-        let _ = std::fs::write(
-            p,
-            format!(
-                "music={}\neffects={}\n",
-                on(MUSIC.load(Relaxed)),
-                on(EFFECTS.load(Relaxed))
-            ),
-        );
-    }
+    crate::settings::set_flag("music", MUSIC.load(Relaxed));
+    crate::settings::set_flag("effects", EFFECTS.load(Relaxed));
 }
 
 #[cfg(test)]
