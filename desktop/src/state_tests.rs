@@ -108,7 +108,8 @@ fn invalid_indices_lengths_and_runs_are_rejected() {
         serde_json::from_slice(&publish(&Game::desktop(), true)).unwrap();
     let code = atlas().capitals[0] * 16 + 1;
     for (field, value) in [
-        ("/seat", json!(1)),
+        // Seat 1 is valid: an elected host can hand the original host its nation back.
+        ("/seat", json!(0)),
         ("/seat", json!(N + 1)),
         ("/winner", json!(N + 1)),
         ("/speed", json!(2)),

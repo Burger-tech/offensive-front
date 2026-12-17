@@ -480,8 +480,8 @@ impl Client {
     }
     #[cfg(not(target_arch = "wasm32"))]
     fn identify(wire: Wire, identity: Token) -> io::Result<Self> {
-        // Not an OrderMsg, so v1 hosts safely ignore this extra packet.
-        if !wire.send(serde_json::to_vec(&identity).unwrap()) {
+        // Identity token, then the v2 greeting. Neither is an OrderMsg.
+        if !wire.send(serde_json::to_vec(&identity).unwrap()) || !wire.send(HELLO.to_vec()) {
             return Err(io::ErrorKind::NotConnected.into());
         }
         Ok(Self(wire, Default::default()))
@@ -500,6 +500,8 @@ impl Client {
                     if bytes != HELLO {
                         return Err(MISMATCH);
                     }
+                    // Native clients greet on connect; rooms.js only sends the token.
+                    #[cfg(target_arch = "wasm32")]
                     self.0.send(HELLO.to_vec());
                     self.1.set(Stage::Initial);
                     return Ok(None);
