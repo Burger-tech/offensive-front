@@ -22,7 +22,7 @@ try {
   await phase('welcome');
   await page.mouse.click(300,435);
   await page.waitForSelector('canvas[data-eras="1"]');
-  await page.mouse.click(300,478);
+  await page.mouse.click(180,478); // Start (guided on first run)
   await phase('eras');
   await page.keyboard.press('Space');
   await page.waitForFunction(() => Number(document.querySelector('canvas').dataset.steps) > 20);

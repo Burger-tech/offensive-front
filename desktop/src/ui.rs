@@ -1997,7 +1997,7 @@ impl Ui<'_> {
         self.seal(9, left + 10., y - 21., 44.);
         engraved(font, "Offensive Front", left + 42., y - 10., 32., GOLD);
         if self.button(
-            &format!("Map: {}   →", a.choice().name()),
+            &format!("Map: {}   >", a.choice().name()),
             left,
             y + 6.,
             401.,
@@ -2088,15 +2088,15 @@ impl Ui<'_> {
             crate::settings::set_flag("eras", a.game.eras);
         }
         let first = !a.tutorial.finished();
-        if self.button("Resume", left + 136., y + 342., 129., false) {
+        if self.button("Resume", left + 151., y + 342., 110., false) {
             a.load_requested = true;
             return;
         }
         let alternate = self.button(
             if !first { "Tutorial" } else { "Skip tutorial" },
-            left + 272.,
+            left + 267.,
             y + 342.,
-            129.,
+            134.,
             false,
         );
         if self.button(
@@ -2107,7 +2107,7 @@ impl Ui<'_> {
             },
             left,
             y + 342.,
-            129.,
+            145.,
             true,
         ) || alternate
             || is_key_pressed(KeyCode::Enter)

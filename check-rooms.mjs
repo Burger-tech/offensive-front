@@ -140,7 +140,7 @@ try {
     }
     await guest.keyboard.press('Escape');
     await frame();
-    await guest.mouse.click(620,594); // Resign
+    await guest.mouse.click(620,537); // Resign
     await frame();
     assert.equal(await guest.evaluate(() => window.resigned), false);
     await guest.mouse.click(620,364); // Confirm
