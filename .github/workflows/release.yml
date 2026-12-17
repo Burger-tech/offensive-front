@@ -1,0 +1,91 @@
+name: Desktop release
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check release version
+        run: node check-version.mjs "$env:GITHUB_REF_NAME"
+      - name: Test desktop simulation and networking
+        run: cargo test --manifest-path desktop/Cargo.toml --locked --release -- --test-threads=2
+      - name: Build Windows x64
+        run: cargo build --manifest-path desktop/Cargo.toml --locked --release --target x86_64-pc-windows-msvc
+      - name: Package Windows game
+        run: |
+          $folder = "OffensiveFront-$env:GITHUB_REF_NAME-Windows-x64"
+          New-Item -ItemType Directory -Path $folder
+          Copy-Item desktop/target/x86_64-pc-windows-msvc/release/offensive-front-3d.exe "$folder/OffensiveFront.exe"
+          Copy-Item desktop/README.md,desktop/FONT-LICENSE,desktop/assets/CREDITS.txt $folder
+          Compress-Archive -Path $folder -DestinationPath "$folder.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: OffensiveFront-*.zip
+          if-no-files-found: error
+
+  linux:
+    runs-on: ubuntu-latest
+    # Build against glibc 2.34 itself: newer hosts can link hypotf@GLIBC_2.35.
+    container: almalinux:9
+    steps:
+      - run: dnf install -y gcc gcc-c++ git tar gzip binutils
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: node check-version.mjs "$GITHUB_REF_NAME"
+      - name: Install stable Rust
+        shell: bash
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - run: cargo test --manifest-path desktop/Cargo.toml --locked --release
+      - run: cargo build --manifest-path desktop/Cargo.toml --locked --release --target x86_64-unknown-linux-gnu
+      - name: Package Linux game and verify glibc baseline
+        shell: bash
+        run: |
+          folder="OffensiveFront-$GITHUB_REF_NAME-Linux-x64"
+          mkdir "$folder"
+          install -m755 desktop/target/x86_64-unknown-linux-gnu/release/offensive-front-3d "$folder/offensive-front"
+          newest=$(readelf --version-info "$folder/offensive-front" | grep -oE 'GLIBC_[0-9.]+' | sort -V | tail -1)
+          printf '%s\n' "$newest" GLIBC_2.34 | sort -VC || { echo "Requires $newest"; exit 1; }
+          cp desktop/README.md desktop/FONT-LICENSE desktop/assets/CREDITS.txt "$folder/"
+          tar -czf "$folder.tar.gz" "$folder"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: OffensiveFront-*.tar.gz
+          if-no-files-found: error
+
+  publish:
+    needs: [windows, linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - name: Publish tagged release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          sha256sum OffensiveFront-*.zip OffensiveFront-*.tar.gz > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" OffensiveFront-*.zip OffensiveFront-*.tar.gz SHA256SUMS \
+            --verify-tag --title "Offensive Front $GITHUB_REF_NAME" \
+            --notes 'Extract the Windows x64 ZIP and run OffensiveFront.exe, or unpack the Linux x86-64 tarball and run ./offensive-front. See README.md in the archive for requirements and controls.'

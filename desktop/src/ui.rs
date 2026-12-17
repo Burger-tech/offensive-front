@@ -3,6 +3,7 @@ use macroquad::prelude::*;
 #[path = "regalia.rs"]
 mod regalia;
 use regalia::plate;
+type HoverCard = (String, Vec<(String, Color)>, Color);
 pub const GOLD: Color = Color::new(1., 0.822, 0.488, 1.);
 const FAINT: Color = Color::new(0.69, 0.776, 0.82, 1.);
 fn engraved(font: &Font, s: &str, x: f32, y: f32, size: f32, color: Color) {
@@ -903,7 +904,11 @@ impl<'a> Ui<'a> {
         if watching {
             let replay = a.playback.is_some();
             self.text(
-                if replay { "Watching replay" } else { "Spectating" },
+                if replay {
+                    "Watching replay"
+                } else {
+                    "Spectating"
+                },
                 x + 22.,
                 y + 36.,
                 25.,
@@ -1719,7 +1724,8 @@ impl<'a> Ui<'a> {
                 if self.button("Save campaign", x + 32., y + 428., 217., false) {
                     a.save_campaign(false);
                 }
-                if a.host.is_none() && self.button("Load campaign", x + 257., y + 428., 217., false) {
+                if a.host.is_none() && self.button("Load campaign", x + 257., y + 428., 217., false)
+                {
                     a.load_requested = true;
                 }
             }
@@ -1863,17 +1869,55 @@ impl<'a> Ui<'a> {
             let hint = |k| access::current().hint(k);
             for (i, s) in [
                 "Win: 55% or all capitals at 1h; most land at 2h".into(),
-                format!("{} Conquer  /  {} Build  /  {} Economy  /  {} Trade", hint(KeyCode::Key1), hint(KeyCode::Key2), hint(KeyCode::Key3), hint(KeyCode::Key4)),
-                format!("{}   Pause or play     /     {}   Cycle speed", hint(KeyCode::Space), hint(KeyCode::Tab)),
+                format!(
+                    "{} Conquer  /  {} Build  /  {} Economy  /  {} Trade",
+                    hint(KeyCode::Key1),
+                    hint(KeyCode::Key2),
+                    hint(KeyCode::Key3),
+                    hint(KeyCode::Key4)
+                ),
+                format!(
+                    "{}   Pause or play     /     {}   Cycle speed",
+                    hint(KeyCode::Space),
+                    hint(KeyCode::Tab)
+                ),
                 "Click land to attack; distant shores send fleets".into(),
                 "[ ] or Shift + wheel   Change attack force".into(),
-                format!("Click front to visit  /  x recall one  /  {} recall all", hint(KeyCode::R)),
-                format!("{} Fort  /  {} Port  /  {} Warship  /  {} Trade route", hint(KeyCode::F), hint(KeyCode::P), hint(KeyCode::N), hint(KeyCode::Y)),
+                format!(
+                    "Click front to visit  /  x recall one  /  {} recall all",
+                    hint(KeyCode::R)
+                ),
+                format!(
+                    "{} Fort  /  {} Port  /  {} Warship  /  {} Trade route",
+                    hint(KeyCode::F),
+                    hint(KeyCode::P),
+                    hint(KeyCode::N),
+                    hint(KeyCode::Y)
+                ),
                 "Click water to move the nearest warship".into(),
-                format!("{} Draw road   /   Backspace undo   /   Esc cancel", hint(KeyCode::B)),
-                format!("Ctrl + click   Rally beacon     /     {}   Survey grid", hint(KeyCode::X)),
-                format!("{}{}{}{} or drag   Pan     /     Wheel   Zoom", hint(KeyCode::W), hint(KeyCode::A), hint(KeyCode::S), hint(KeyCode::D)),
-                format!("{} {}   Orbit   /   {} {}   Tilt   /   {}   Home", hint(KeyCode::Q), hint(KeyCode::E), hint(KeyCode::T), hint(KeyCode::G), hint(KeyCode::H)),
+                format!(
+                    "{} Draw road   /   Backspace undo   /   Esc cancel",
+                    hint(KeyCode::B)
+                ),
+                format!(
+                    "Ctrl + click   Rally beacon     /     {}   Survey grid",
+                    hint(KeyCode::X)
+                ),
+                format!(
+                    "{}{}{}{} or drag   Pan     /     Wheel   Zoom",
+                    hint(KeyCode::W),
+                    hint(KeyCode::A),
+                    hint(KeyCode::S),
+                    hint(KeyCode::D)
+                ),
+                format!(
+                    "{} {}   Orbit   /   {} {}   Tilt   /   {}   Home",
+                    hint(KeyCode::Q),
+                    hint(KeyCode::E),
+                    hint(KeyCode::T),
+                    hint(KeyCode::G),
+                    hint(KeyCode::H)
+                ),
                 "Click minimap to travel or snap to a capital".into(),
                 "Esc Menu   /   F11 Fullscreen   /   M Music".into(),
                 "F2 Quality   /   F3 FPS   /   F4 Ray tracing (PC)".into(),
@@ -2056,7 +2100,11 @@ impl Ui<'_> {
             false,
         );
         if self.button(
-            if first { "Guided start" } else { "New campaign" },
+            if first {
+                "Guided start"
+            } else {
+                "New campaign"
+            },
             left,
             y + 342.,
             129.,
@@ -2558,7 +2606,7 @@ impl Ui<'_> {
                 &format!(
                     "{} incoming   /   {} days remaining",
                     1 + incoming.count(),
-                    (o.expires.saturating_sub(a.game.steps) + 19) / 20
+                    o.expires.saturating_sub(a.game.steps).div_ceil(20)
                 ),
                 x,
                 top + 308.,
@@ -2612,11 +2660,7 @@ impl Ui<'_> {
         }
     }
     /// Hover card for placement modes and open water; None falls back to the territory card.
-    fn special_card(
-        &mut self,
-        a: &mut App,
-        i: usize,
-    ) -> Option<(String, Vec<(String, Color)>, Color)> {
+    fn special_card(&mut self, a: &mut App, i: usize) -> Option<HoverCard> {
         let (bad, ok) = (rgb(0xff7a66), rgb(0x9be27a));
         let owner = a.game.tiles[i] as usize;
         if a.game.realms[a.id].area == 0 {

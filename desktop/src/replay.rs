@@ -94,7 +94,7 @@ impl Replay {
     pub fn finish_tick(&mut self, g: &Game) {
         self.ticks = g.steps;
         self.winner = g.winner;
-        if g.steps % INTERVAL == 0 {
+        if g.steps.is_multiple_of(INTERVAL) {
             self.checks.push(checksum(g));
         }
     }
@@ -182,7 +182,7 @@ impl Playback {
             self.next += 1;
         }
         market.tick(g, human);
-        if g.steps % INTERVAL == 0
+        if g.steps.is_multiple_of(INTERVAL)
             && self.replay.checks[(g.steps / INTERVAL - 1) as usize] != checksum(g)
         {
             self.status = "Replay out of sync";

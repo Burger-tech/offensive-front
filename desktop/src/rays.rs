@@ -85,7 +85,7 @@ impl Scene {
     }
     fn paint(&mut self, origin: Vec2, batch: &Batch, dynamic: bool) {
         for mesh in &batch.0 {
-            for tri in mesh.indices.chunks_exact(3) {
+            for tri in mesh.indices.as_chunks::<3>().0 {
                 let [a, b, c] = [0, 1, 2].map(|i| &mesh.vertices[tri[i] as usize]);
                 if a.normal.w > 4.5 {
                     continue;

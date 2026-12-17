@@ -8,7 +8,8 @@ const FRONTS: u8 = 8;
 
 #[cfg(all(not(test), not(target_arch = "wasm32")))]
 fn preferences(save: Option<u8>) -> u8 {
-    let Some(path) = crate::settings::settings_path().map(|p| p.with_file_name("tutorial.txt")) else {
+    let Some(path) = crate::settings::settings_path().map(|p| p.with_file_name("tutorial.txt"))
+    else {
         return 0;
     };
     if let Some(bits) = save {
@@ -166,25 +167,26 @@ impl Tutorial {
             }
             self.hint = None;
         }
-        let (flag, text) =
-            if self.seen & SHORE == 0 && hover.is_some_and(|i| atlas().map[i] == 255 || coastal(i)) {
-                (
-                    SHORE,
-                    "Once you hold a coast, click a distant shore to send a fleet.",
-                )
-            } else if self.seen & FRONTS == 0 && !me.waves.is_empty() {
-                (
-                    FRONTS,
-                    "Click a front to visit it. Use its x to recall one front, or R for all.",
-                )
-            } else if self.seen & FORT == 0 && me.forts.is_empty() && me.gold >= me.fort_price() {
-                (
-                    FORT,
-                    "You can afford a fort. Press F and click your land to defend a border.",
-                )
-            } else {
-                return None;
-            };
+        let (flag, text) = if self.seen & SHORE == 0
+            && hover.is_some_and(|i| atlas().map[i] == 255 || coastal(i))
+        {
+            (
+                SHORE,
+                "Once you hold a coast, click a distant shore to send a fleet.",
+            )
+        } else if self.seen & FRONTS == 0 && !me.waves.is_empty() {
+            (
+                FRONTS,
+                "Click a front to visit it. Use its x to recall one front, or R for all.",
+            )
+        } else if self.seen & FORT == 0 && me.forts.is_empty() && me.gold >= me.fort_price() {
+            (
+                FORT,
+                "You can afford a fort. Press F and click your land to defend a border.",
+            )
+        } else {
+            return None;
+        };
         self.seen |= flag;
         preferences(Some(self.seen));
         self.hint = Some((text, now + 7.));

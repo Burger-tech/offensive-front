@@ -176,7 +176,8 @@ fn six_distinct_fronts_allow_reinforcement_but_not_a_seventh() {
 fn fourth_transport_is_rejected_without_spending_troops() {
     let mut g = Game::desktop();
     super::naval_tests::reach_coast(&mut g, 1);
-    let target = atlas().capitals
+    let target = atlas()
+        .capitals
         .iter()
         .copied()
         .skip(1)

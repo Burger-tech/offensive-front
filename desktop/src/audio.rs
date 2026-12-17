@@ -338,7 +338,7 @@ impl Mixer {
                 mix[side] += bow * swell * if v == 0 { 0.065 } else { 0.028 };
             }
         }
-        if self.n % PULSE == 0 {
+        if self.n.is_multiple_of(PULSE) {
             let k = (pulse % 6) as usize;
             let melody = [
                 [1, 2, 3, 2, 1, 2],
@@ -375,7 +375,7 @@ impl Mixer {
     }
     fn render(&mut self, out: &mut [i16]) {
         let music = MUSIC.load(Relaxed) as u8 as f32;
-        for frame in out.chunks_exact_mut(2) {
+        for frame in out.as_chunks_mut::<2>().0 {
             self.volume += (music - self.volume) * 0.00025;
             let busy = !self.voices.is_empty();
             self.duck += ((busy as u8 as f32) - self.duck) * if busy { 0.002 } else { 0.00006 };
@@ -422,7 +422,8 @@ mod backend {
         unsafe extern "C" fn(*mut c_void, c_int, c_int, c_uint, c_uint, c_int, c_uint) -> c_int;
     type Write = unsafe extern "C" fn(*mut c_void, *const c_void, c_ulong) -> c_long;
     type Recover = unsafe extern "C" fn(*mut c_void, c_int, c_int) -> c_int;
-    pub fn open() -> Option<Box<dyn FnMut(&[i16]) -> bool>> {
+    type Sink = Box<dyn FnMut(&[i16]) -> bool>;
+    pub fn open() -> Option<Sink> {
         unsafe {
             let lib = dlopen(c"libasound.so.2".as_ptr(), 2);
             if lib.is_null() {

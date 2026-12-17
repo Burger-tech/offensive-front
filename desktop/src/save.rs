@@ -125,11 +125,7 @@ fn decode_on_map(data: &str) -> Result<Loaded, &'static str> {
         || s.history
             .iter()
             .any(|row| row.len() != N + 1 || row.iter().any(|v| !(0.0..=1.0).contains(v)))
-        || s.market
-            .beacons
-            .iter()
-            .flatten()
-            .any(|&(i, _)| i >= TILES)
+        || s.market.beacons.iter().flatten().any(|&(i, _)| i >= TILES)
         || s.market.history.len() > 40
     {
         return Err(CORRUPT);
@@ -138,7 +134,10 @@ fn decode_on_map(data: &str) -> Result<Loaded, &'static str> {
     let mut end = 0;
     // load_runs starts with MAP: no initially owned land may be omitted.
     for &(code, n) in &s.runs {
-        if terrain.map[end..code / 16].iter().any(|&v| v != 0 && v != 255) {
+        if terrain.map[end..code / 16]
+            .iter()
+            .any(|&v| v != 0 && v != 255)
+        {
             return Err(CORRUPT);
         }
         areas[code % 16] += n as i64;

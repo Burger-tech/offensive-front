@@ -106,6 +106,10 @@ impl Ui<'_> {
         }
         false
     }
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Banner placement needs independent player, ally and human flags"
+    )]
     pub(super) fn banner(
         &self,
         id: usize,

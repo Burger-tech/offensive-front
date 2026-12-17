@@ -732,6 +732,11 @@ pub struct Game {
     pub eras: bool,
     pub resync: bool,
 }
+impl Default for Game {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 impl Game {
     pub fn new() -> Self {
         let terrain = atlas();
@@ -848,7 +853,7 @@ impl Game {
                 }
             }
         }
-        if self.steps % (30 * DAY) != 0 {
+        if !self.steps.is_multiple_of(30 * DAY) {
             return;
         }
         for a in 1..=N {
@@ -1133,7 +1138,7 @@ impl Game {
                 w.at = (w.at + WARSHIP_SPEED).min(w.length)
             }
         }
-        if self.steps % 4 != 0 {
+        if !self.steps.is_multiple_of(4) {
             return;
         }
         // (owner, kind: 0 transport / 1 warship / 2 merchant, index, ship, partner, x, z)
@@ -1354,6 +1359,7 @@ impl Game {
             }
         }
     }
+    #[cfg(test)]
     pub fn snapshot(&self) -> Vec<usize> {
         let terrain = atlas();
         self.tiles
@@ -1383,6 +1389,8 @@ impl Game {
         runs
     }
     pub fn load_runs(&mut self, runs: &[(usize, usize)]) {
+        // The map is a static slice in the library but a Vec in the client.
+        #[allow(clippy::redundant_slicing)]
         self.tiles.copy_from_slice(&atlas().map[..]);
         for r in &mut self.realms {
             r.edge.clear()
@@ -1816,7 +1824,7 @@ impl Game {
             {
                 continue;
             }
-            if best.map_or(true, |b| threat > b.0) {
+            if best.is_none_or(|b| threat > b.0) {
                 best = Some((threat, site))
             }
         }
@@ -1850,7 +1858,7 @@ impl Game {
             let distance = ((i % W).abs_diff(home % W) + (i / W).abs_diff(home / W)) as i64;
             let strength = if v == 0 { 0 } else { self.realms[v].army / 8 };
             let score = distance + strength;
-            if best.map_or(true, |b| score < b.0) {
+            if best.is_none_or(|b| score < b.0) {
                 best = Some((score, i))
             }
         }
@@ -1858,6 +1866,7 @@ impl Game {
             self.execute(id, "attack", target, [18, 26, 34][mode]);
         }
     }
+    #[cfg(test)]
     pub fn tick(&mut self, human: &[bool]) {
         self.simulate(human, false)
     }
@@ -1877,9 +1886,10 @@ impl Game {
             }
             let bot = !human[id] || r.resigned;
             r.economy(compound, era);
-            if bot && self.steps % 20 == 0 {
+            if bot && self.steps.is_multiple_of(20) {
                 let mode = self.difficulty.min(2);
-                if self.steps % [440, 280, 160][mode] == 0 && r.gold > 700 {
+                if self.steps.is_multiple_of([440, 280, 160][mode]) && r.gold > 700 {
+                    // u32 keeps the draw identical on 32-bit WebAssembly.
                     r.buy(if r.food < 500 {
                         0
                     } else {
@@ -1887,7 +1897,7 @@ impl Game {
                     });
                 }
                 if compound
-                    && self.steps % [900, 560, 320][mode] == 0
+                    && self.steps.is_multiple_of([900, 560, 320][mode])
                     && r.gold > r.fort_price() + 500
                 {
                     self.engineer(id, &mut rng);
@@ -2390,7 +2400,7 @@ mod sea_tests {
         let cargo = r.cargo(0);
         assert_eq!(g.realms[1].ledger, cargo);
         assert_eq!(g.realms[2].ledger, cargo / 2);
-        assert!(g.realms[1].routes[0].ships.len() >= 1);
+        assert!(!g.realms[1].routes[0].ships.is_empty());
         let _ = (gold1, gold2);
         // An overland route between two inland capitals.
         assert!(g.command(3, "route", atlas().capitals[3], 0));
