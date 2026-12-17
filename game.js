@@ -347,7 +347,11 @@ export function syncMatch(state) {
   syncTiles(state.tiles, state.reset);
   state.realms.forEach((data, i) => {
     const seat = state.players.find((s) => s.id === i + 1);
-    Object.assign(realms[i], data, { name: seat?.name || names[i] });
+    // The browser HUD follows one front; the shared host sends an array.
+    Object.assign(realms[i], data, {
+      name: seat?.name || names[i],
+      wave: data.waves?.[0] ?? data.wave ?? null,
+    });
   });
   end = state.winner ? realms[state.winner - 1].name + " wins" : "";
 }

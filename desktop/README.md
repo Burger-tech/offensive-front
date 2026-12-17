@@ -1,4 +1,4 @@
-# Offensive Front 3D 1.7
+# Offensive Front 3D 1.7.1
 
 Run OffensiveFront.exe on Windows 10/11 x64 or ./offensive-front on x86-64 Linux. The Linux build needs glibc 2.34 or newer, X11 or XWayland, and OpenGL. Unpack the archive before launching.
 
@@ -112,7 +112,7 @@ Propose an alliance to block mutual attacks. Bots can refuse if you have less th
 
 ## Play together
 
-Everyone needs the same version 1.7 desktop build on a trusted LAN. The desktop and browser protocols are separate.
+Everyone needs the same version 1.7.1 desktop build on a trusted LAN. The desktop and browser protocols are separate.
 
 1. One player chooses LAN, then Host current match. This pauses the game. Share the displayed IPv4 address with your group.
 2. Other players choose LAN, type that address without a port and click Join match. The lobby shows who joined. If a firewall prompts, allow TCP 5175 on your private network.

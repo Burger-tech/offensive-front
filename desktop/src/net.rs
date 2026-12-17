@@ -41,6 +41,9 @@ impl Drop for Wire {
 }
 impl Wire {
     fn open(socket: TcpStream, max: usize) -> io::Result<Self> {
+        // Winsock inherits the listener's nonblocking mode on accept.
+        // The reader and writer threads use blocking read_exact/write_all.
+        socket.set_nonblocking(false)?;
         socket.set_nodelay(true)?;
         socket.set_write_timeout(Some(Duration::from_secs(4)))?;
         socket.set_read_timeout(Some(Duration::from_secs(15)))?;
@@ -266,8 +269,8 @@ mod tests {
         who[1] = true;
         let addr = ([127, 0, 0, 1], h.listener.local_addr().unwrap().port()).into();
         let c = Client::connect(addr).unwrap();
-        let b = Client::connect(addr).unwrap();
         h.poll(&mut g, &mut who, &mut market);
+        let b = Client::connect(addr).unwrap();
         h.poll(&mut g, &mut who, &mut market);
         c.order("build", 0, 0);
         b.order("attack", CAPITALS[2] + 40, 40);
@@ -278,6 +281,11 @@ mod tests {
             }
             thread::sleep(Duration::from_millis(5))
         }
+        assert_eq!(g.realms[2].build[0], 2, "guest build order not received");
+        assert!(
+            !g.realms[3].waves.is_empty(),
+            "guest attack order not received"
+        );
         for _ in 0..60 {
             g.desktop_tick(&who)
         }

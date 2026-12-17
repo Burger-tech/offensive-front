@@ -1414,7 +1414,7 @@ impl Ui<'_> {
             a.quit = true
         }
         self.text(
-            "Solo or local multiplayer     /     Version 1.7",
+            "Solo or local multiplayer     /     Version 1.7.1",
             left,
             y + 498.,
             15.,
