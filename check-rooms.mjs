@@ -41,6 +41,8 @@ async function player(invite) {
       if (args[0] !== 1) return;
       const state = JSON.parse(new TextDecoder().decode(new Uint8Array(wasm_memory.buffer,args[1],args[2])));
       window.farm = state.realms[2].build[0];
+      window.chat = state.market.chat;
+      window.resigned = state.realms[2].resigned;
       window.beacon = state.market.beacons?.[2];
     };
     ${await readFile("pages-dist/game.js", "utf8")} `}));
@@ -107,6 +109,21 @@ try {
     await guest.waitForFunction(() => Number(document.querySelector('canvas').dataset.steps) > 5);
     console.log('Guest clock advanced with host');
     await buildFarm(guest);
+    const frame = () => guest.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+    await guest.keyboard.press('Enter');
+    await frame();
+    await guest.mouse.click(470,236); // Need gold
+    await guest.waitForFunction(() => window.chat?.some(m => m.sender === 2 && m.text === 'Need gold'));
+    await guest.keyboard.press('Escape');
+    await frame();
+    await guest.mouse.click(620,594); // Resign
+    await frame();
+    assert.equal(await guest.evaluate(() => window.resigned), false);
+    await guest.mouse.click(620,364); // Confirm
+    await guest.waitForFunction(() => window.resigned);
+    const steps = await guest.evaluate(() => Number(document.querySelector('canvas').dataset.steps));
+    await guest.waitForFunction(n => Number(document.querySelector('canvas').dataset.steps) > n, steps);
+    console.log('Host relayed guest chat and kept the resigned guest spectating');
   }
   assert.deepEqual(errors, []);
   console.log('Host accepted guest farm and returned the updated realm');

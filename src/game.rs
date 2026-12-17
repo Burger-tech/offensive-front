@@ -488,6 +488,9 @@ pub fn length(route: &[usize]) -> f32 {
 }
 #[derive(Serialize, serde::Deserialize)]
 pub struct Realm {
+    /// Permanent AI handover, independent of whether the seat stays connected.
+    #[serde(default)]
+    pub resigned: bool,
     pub area: i64,
     pub allies: u16,
     pub gold: i64,
@@ -534,6 +537,7 @@ fn accrue(value: &mut i64, rate: i64, carry: &mut i64, min: i64) {
 impl Realm {
     fn new() -> Self {
         Self {
+            resigned: false,
             area: 0,
             allies: 0,
             gold: 1250,
@@ -555,6 +559,9 @@ impl Realm {
             edge: HashSet::new(),
             carry: [0; 4],
         }
+    }
+    pub fn spectating(&self) -> bool {
+        self.resigned || self.area == 0
     }
     pub fn allied(&self, id: usize) -> bool {
         id <= N && self.allies & (1 << id) != 0
@@ -1337,6 +1344,17 @@ impl Game {
         }
     }
     pub fn command(&mut self, id: usize, key: &str, a: usize, b: usize) -> bool {
+        if self.winner != 0 || !(1..=N).contains(&id) || self.realms[id].spectating() {
+            return false;
+        }
+        if key == "resign" {
+            self.realms[id].resigned = true;
+            return true;
+        }
+        self.execute(id, key, a, b)
+    }
+    // AI decisions bypass the human control check, not the order rules.
+    fn execute(&mut self, id: usize, key: &str, a: usize, b: usize) -> bool {
         let r = &mut self.realms[id];
         if r.area == 0 {
             return false;
@@ -1607,7 +1625,7 @@ impl Game {
                 })
                 .min_by(|&p, &q| span(p, home).total_cmp(&span(q, home)));
             if let Some(site) = site {
-                self.command(id, "port", site, 0);
+                self.execute(id, "port", site, 0);
             }
         }
         let r = &self.realms[id];
@@ -1629,7 +1647,7 @@ impl Game {
                 .collect();
             if !options.is_empty() {
                 let pick = options[rng.gen_range(0..options.len())];
-                self.command(id, "route", pick, 0);
+                self.execute(id, "route", pick, 0);
             }
         }
         let r = &self.realms[id];
@@ -1646,7 +1664,7 @@ impl Game {
                 })
                 .find(|&i| water(i));
             if let Some(station) = station {
-                self.command(id, "warship", station, 0);
+                self.execute(id, "warship", station, 0);
             }
         }
     }
@@ -1686,7 +1704,7 @@ impl Game {
             }
         }
         if let Some((_, site)) = best {
-            self.command(id, "fort", site, 0);
+            self.execute(id, "fort", site, 0);
         }
     }
     /// Bots stranded on a finished island, and the occasional ambitious one, invade by sea.
@@ -1720,7 +1738,7 @@ impl Game {
             }
         }
         if let Some((_, target)) = best {
-            self.command(id, "attack", target, [18, 26, 34][mode]);
+            self.execute(id, "attack", target, [18, 26, 34][mode]);
         }
     }
     pub fn tick(&mut self, human: &[bool]) {
@@ -1738,8 +1756,9 @@ impl Game {
             if r.area == 0 {
                 continue;
             }
+            let bot = !human[id] || r.resigned;
             r.economy(compound, era);
-            if !human[id] && self.steps % 20 == 0 {
+            if bot && self.steps % 20 == 0 {
                 let mode = self.difficulty.min(2);
                 if self.steps % [440, 280, 160][mode] == 0 && r.gold > 700 {
                     r.buy(if r.food < 500 { 0 } else { rng.gen_range(1..4) });
@@ -1806,11 +1825,11 @@ impl Game {
                         } else {
                             [32, 47, 62][mode]
                         };
-                        self.command(id, "attack", target, deploy);
+                        self.execute(id, "attack", target, deploy);
                     }
                 }
             }
-            if !human[id] && self.steps % 100 == 10 {
+            if bot && self.steps % 100 == 10 {
                 self.admiral(id, &mut rng);
             }
             self.advance(id, compound);
@@ -1841,6 +1860,22 @@ impl Game {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resignation_transfers_control_even_while_connected() {
+        let mut g = Game::new();
+        let area = g.realms[1].area;
+        assert!(g.command(1, "resign", 0, 0));
+        assert!(g.realms[1].spectating());
+        assert_eq!(g.realms[1].area, area);
+        assert!(!g.command(1, "resign", 0, 0));
+        assert!(!g.command(1, "tax", 10, 0));
+        g.steps = 279;
+        g.tick(&[true; N + 1]);
+        assert_eq!(g.realms[1].build.iter().sum::<i64>(), 4);
+        assert_eq!(g.realms[2].build.iter().sum::<i64>(), 3);
+    }
+
     #[test]
     fn controls_and_territory() {
         let mut game = Game::new();

@@ -45,7 +45,14 @@ mod net;
 mod trade;
 mod ui;
 use net::{Client, Host, PORT};
+const CHAT: usize = 9;
+const RESIGN: usize = 10;
 struct App {
+    draft: String,
+    muted: [bool; N + 1],
+    last_chat: u64,
+    resignations: u16,
+    chat_target: usize,
     game: Game,
     market: trade::Exchange,
     receipt: usize,
@@ -166,6 +173,11 @@ impl App {
         Self {
             game,
             market: trade::Exchange::default(),
+            draft: String::new(),
+            muted: [false; N + 1],
+            last_chat: 0,
+            resignations: 0,
+            chat_target: 2,
             receipt: 0,
             partner: 2,
             welcome: true,
@@ -236,6 +248,25 @@ impl App {
     }
     /// Turn world changes into a short chronicle: falls, invasions and pacts.
     fn chronicle(&mut self) {
+        for i in 0..self.market.chat.len() {
+            let line = &self.market.chat[i];
+            if line.seq > self.last_chat {
+                self.last_chat = line.seq;
+                if !self.muted[line.sender] {
+                    self.log(
+                        format!("{}: {}", NAMES[line.sender], line.text),
+                        team(line.sender),
+                    );
+                }
+            }
+        }
+        if self.spectating()
+            && !self.areas.is_empty()
+            && self.areas[self.id] > 0
+            && !self.game.realms[self.id].resigned
+        {
+            self.enter(0);
+        }
         if self.era_seen != self.game.era() {
             self.era_seen = self.game.era();
             let (name, tech) = ERAS[self.era_seen];
@@ -321,16 +352,28 @@ impl App {
                     }
                 }
             }
+            // Spectators follow world events, not their successor's personal alerts.
+            if me.spectating() {
+                out.clear();
+            }
             for id in 1..areas.len() {
+                if g.realms[id].resigned && self.resignations & (1 << id) == 0 {
+                    self.resignations |= 1 << id;
+                    out.push((
+                        format!("{} resigned • AI takes over", NAMES[id]),
+                        team(id),
+                        None,
+                    ));
+                }
                 if self.areas[id] > 0 && areas[id] == 0 {
                     let by = g.tiles[CAPITALS[id - 1]] as usize;
-                    let (msg, c, sound) = if id == self.id {
+                    let (msg, c, sound) = if id == self.id && !me.resigned {
                         (
                             format!("Your capital fell to {}", NAMES[by]),
                             rgb(0xff6a5a),
                             Sfx::Defeat,
                         )
-                    } else if by == self.id {
+                    } else if by == self.id && !me.resigned {
                         (format!("You conquered {}", NAMES[id]), GOLD, Sfx::Victory)
                     } else {
                         (
@@ -340,6 +383,9 @@ impl App {
                         )
                     };
                     out.push((msg, c, Some(sound)))
+                }
+                if me.spectating() {
+                    continue;
                 }
                 if threats & !self.threats & (1 << id) != 0 {
                     out.push((
@@ -383,6 +429,19 @@ impl App {
         self.sailing = sailing;
         self.threats = threats;
         self.pacts = pacts
+    }
+    fn spectating(&self) -> bool {
+        self.game.realms[self.id].spectating()
+    }
+    fn multiplayer(&self) -> bool {
+        self.host.is_some() || self.client.is_some()
+    }
+    fn send_chat(&mut self, text: &str) {
+        if !text.trim().is_empty() {
+            self.order(&format!("chat:{text}"), 0, 0);
+            self.draft.clear();
+            self.enter(0);
+        }
     }
     fn enter(&mut self, p: usize) {
         self.panel = p;
@@ -475,6 +534,9 @@ impl App {
         }
     }
     fn order(&mut self, key: &str, a: usize, b: usize) {
+        if self.spectating() {
+            return;
+        }
         if let Some(c) = &self.client {
             if key == "attack" {
                 audio::play(Sfx::March)
@@ -765,6 +827,10 @@ impl App {
                         }
                         self.panel = 0;
                         self.id = s.seat;
+                        self.chat_target = 1;
+                        self.feed.clear();
+                        self.resignations = 0;
+                        self.last_chat = s.market.chat.last().map_or(0, |m| m.seq);
                         self.areas.clear();
                         self.sighted.clear();
                         self.home();
@@ -779,7 +845,7 @@ impl App {
                     for (r, old) in self.game.realms.iter_mut().zip(previous) {
                         r.edge = old.edge;
                     }
-                    if !s.fresh {
+                    if !s.fresh && !self.spectating() {
                         if self.game.realms[self.id].forts.len() > forts {
                             audio::play(Sfx::Build);
                             self.say("Fort raised")
@@ -818,7 +884,31 @@ impl App {
         }
     }
     fn camera(&mut self, dt: f32) -> Camera3D {
-        if is_key_pressed(KeyCode::Escape) && self.placing.is_some() {
+        if self.spectating() {
+            self.placing = None;
+            self.highlight = None;
+            if matches!(self.panel, 1 | 2 | 8) {
+                self.enter(0);
+            }
+        }
+        let typing = self.panel == CHAT;
+        if typing && !self.spectating() {
+            if is_key_pressed(KeyCode::Backspace) {
+                self.draft.pop();
+            }
+            while let Some(c) = get_char_pressed() {
+                if self.draft.len() < trade::CHAT_LIMIT && trade::chat_char(c) {
+                    self.draft.push(c);
+                }
+            }
+            if is_key_pressed(KeyCode::Enter) {
+                let text = std::mem::take(&mut self.draft);
+                self.send_chat(&text);
+            }
+        } else if self.panel == 0 && self.multiplayer() && is_key_pressed(KeyCode::Enter) {
+            self.enter(CHAT);
+        }
+        if is_key_pressed(KeyCode::Escape) && self.panel == 0 && self.placing.is_some() {
             self.placing = None;
             self.say("Placement cancelled");
         } else if is_key_pressed(KeyCode::Escape) {
@@ -871,8 +961,8 @@ impl App {
                 ..Default::default()
             };
         }
-        if self.panel < 3 || self.panel == 8 {
-            if is_key_pressed(KeyCode::Key4) {
+        if !typing && (self.panel < 3 || self.panel == 8) {
+            if !self.spectating() && is_key_pressed(KeyCode::Key4) {
                 self.panel = 8
             }
             let axis = |a, b| is_key_down(a) as i32 as f32 - is_key_down(b) as i32 as f32;
@@ -975,7 +1065,7 @@ impl App {
                 .iter()
                 .enumerate()
             {
-                if is_key_pressed(*key) {
+                if !self.spectating() && is_key_pressed(*key) {
                     self.panel = i
                 }
             }
@@ -1029,6 +1119,9 @@ impl App {
         None
     }
     fn pick(&mut self, cam: &Camera3D) {
+        if self.spectating() {
+            return;
+        }
         {
             {
                 let Some(i) = self.ray(cam) else {
@@ -1470,7 +1563,7 @@ async fn main() {
         if a.game.winner != end {
             end = a.game.winner;
             if end != 0 {
-                audio::play(if end == a.id {
+                audio::play(if end == a.id && !a.spectating() {
                     Sfx::Victory
                 } else {
                     Sfx::Defeat

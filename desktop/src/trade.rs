@@ -22,6 +22,11 @@ impl Offer {
 }
 #[derive(Serialize, Deserialize, Default)]
 pub struct Exchange {
+    // Snapshots may skip frames. Sequence numbers let each client consume lines once.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chat: Vec<ChatLine>,
+    #[serde(skip)]
+    next_chat: [f64; N + 1],
     /// One public rally point per seat. Expiration follows the shared campaign clock.
     #[serde(default)]
     pub beacons: [Option<(usize, u64)>; N + 1],
@@ -36,6 +41,25 @@ pub struct Exchange {
     pub history: Vec<i64>,
     #[serde(default)]
     day: u64,
+}
+pub const CHAT_LIMIT: usize = 48;
+pub const CHAT_HISTORY: usize = 16;
+#[derive(Serialize, Deserialize, Clone)]
+pub struct ChatLine {
+    pub seq: u64,
+    pub sender: usize,
+    pub text: String,
+}
+impl ChatLine {
+    pub fn valid(&self) -> bool {
+        (1..=N).contains(&self.sender)
+            && !self.text.is_empty()
+            && self.text.len() <= CHAT_LIMIT
+            && self.text.chars().all(chat_char)
+    }
+}
+pub fn chat_char(c: char) -> bool {
+    c == ' ' || c.is_ascii_graphic()
 }
 pub const LOT: i64 = 500;
 /// Each lot traded moves the world price by this fraction.
@@ -137,8 +161,8 @@ impl Exchange {
             let valid = o.expires > g.steps
                 && human[o.from]
                 && human[o.to]
-                && g.realms[o.from].area > 0
-                && g.realms[o.to].area > 0;
+                && !g.realms[o.from].spectating()
+                && !g.realms[o.to].spectating();
             if !valid {
                 expired.push(o.from)
             }
@@ -157,8 +181,36 @@ impl Exchange {
         a: usize,
         b: usize,
     ) -> bool {
-        if g.winner != 0 || g.realms[id].area == 0 {
+        if g.winner != 0 || g.realms[id].spectating() {
             return false;
+        }
+        if let Some(raw) = key.strip_prefix("chat:") {
+            // Real seconds: pausing or changing game speed cannot bypass the throttle.
+            let now = macroquad::miniquad::date::now();
+            if now < self.next_chat[id] {
+                self.notify(id, "Chat cooldown • wait two seconds");
+                return false;
+            }
+            let clean: String = raw
+                .chars()
+                .filter(|&c| chat_char(c))
+                .take(CHAT_LIMIT)
+                .collect();
+            let text = clean.trim();
+            if text.is_empty() {
+                return false;
+            }
+            self.next_chat[id] = now + 2.;
+            let seq = self.chat.last().map_or(1, |m| m.seq + 1);
+            if self.chat.len() == CHAT_HISTORY {
+                self.chat.remove(0);
+            }
+            self.chat.push(ChatLine {
+                seq,
+                sender: id,
+                text: text.into(),
+            });
+            return true;
         }
         self.prune(g, human);
         if let Some(points) = key.strip_prefix("road:") {
@@ -215,7 +267,7 @@ impl Exchange {
                     self.notify(id, "Two allies maximum per nation");
                     return false;
                 }
-                if !human[a] {
+                if !human[a] || g.realms[a].resigned {
                     if g.realms[id].army * 3 < g.realms[a].army {
                         self.notify(id, "Bot declined • build a stronger army");
                         return false;
@@ -290,7 +342,7 @@ impl Exchange {
                     self.notify(id, "Not enough gold or food to trade");
                     return false;
                 }
-                if human[a] {
+                if human[a] && !g.realms[a].resigned {
                     self.pending.push(o);
                     self.notify(id, "Offer sent");
                     self.notify(a, "New trade offer • press 4");
