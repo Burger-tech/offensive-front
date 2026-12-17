@@ -221,7 +221,6 @@ fn invalid_tiles_and_unaffordable_builds_are_rejected() {
 }
 
 #[test]
-#[ignore = "Game::command indexes realms before checking the caller ID"]
 fn invalid_realm_is_rejected_without_panicking() {
     let mut g = Game::desktop();
     for id in [N + 1, usize::MAX] {
