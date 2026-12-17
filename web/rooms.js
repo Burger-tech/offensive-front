@@ -148,8 +148,11 @@
       const link = current.links.get(id);
       if (!link && id !== 1) return -1;
       // Abrupt tab termination need not close SCTP promptly. Even paused hosts
-      // publish snapshots, and guests ping every three seconds.
-      if (link?.conn.open && !link.queue.length && performance.now() - link.lastData > 15000) return -1;
+      // publish snapshots, and guests ping every three seconds. Hosts allow a
+      // longer silence: a joining guest rebuilds a generated map's world in a
+      // single frame, which can take tens of seconds on slow machines.
+      const silence = id === 1 ? 15000 : 60000;
+      if (link?.conn.open && !link.queue.length && performance.now() - link.lastData > silence) return -1;
       return link?.queue[0]?.length ?? 0;
     },
     room_read(id, ptr, size) {

@@ -1760,12 +1760,13 @@ async fn main() {
         } else {
             a.lerp = 0.
         }
-        ping += dt;
-        if ping > 3. {
+        // Wall clock, not dt: frame time is capped at 0.2 s, so slow or throttled
+        // guests would otherwise fall silent past the host's 15-second timeout.
+        if get_time() - ping > 3. {
             if let Some(c) = &a.client {
                 c.order("ping", 0, 0)
             }
-            ping = 0.
+            ping = get_time();
         }
         refresh += dt;
         if refresh >= 0.05 {
