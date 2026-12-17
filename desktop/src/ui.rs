@@ -3,6 +3,7 @@ use macroquad::prelude::*;
 #[path = "regalia.rs"]
 mod regalia;
 use regalia::plate;
+type HoverCard = (String, Vec<(String, Color)>, Color);
 pub const GOLD: Color = Color::new(1., 0.822, 0.488, 1.);
 const FAINT: Color = Color::new(0.69, 0.776, 0.82, 1.);
 fn engraved(font: &Font, s: &str, x: f32, y: f32, size: f32, color: Color) {
@@ -1982,7 +1983,7 @@ impl Ui<'_> {
                 &format!(
                     "{} incoming   /   {} days remaining",
                     1 + incoming.count(),
-                    (o.expires.saturating_sub(a.game.steps) + 19) / 20
+                    o.expires.saturating_sub(a.game.steps).div_ceil(20)
                 ),
                 x,
                 top + 308.,
@@ -2036,11 +2037,7 @@ impl Ui<'_> {
         }
     }
     /// Hover card for placement modes and open water; None falls back to the territory card.
-    fn special_card(
-        &mut self,
-        a: &mut App,
-        i: usize,
-    ) -> Option<(String, Vec<(String, Color)>, Color)> {
+    fn special_card(&mut self, a: &mut App, i: usize) -> Option<HoverCard> {
         let (bad, ok) = (rgb(0xff7a66), rgb(0x9be27a));
         let owner = a.game.tiles[i] as usize;
         if a.game.realms[a.id].area == 0 {

@@ -165,8 +165,8 @@ impl Host {
                 human[i] = true;
             }
         }
-        for i in 2..=N {
-            if let Some(peer) = &mut self.guests[i] {
+        for (i, guest) in self.guests.iter_mut().enumerate().skip(2) {
+            if let Some(peer) = guest {
                 for packet in std::iter::from_fn(|| peer.wire.receive().ok()).take(8) {
                     if let Ok(OrderMsg(key, a, b)) = serde_json::from_slice(&packet) {
                         if key != "ping"

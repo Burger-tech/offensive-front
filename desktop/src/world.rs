@@ -117,7 +117,7 @@ fn elevation(x: f32, z: f32, d: f32) -> f32 {
 struct Batch(Vec<Mesh>);
 impl Batch {
     fn tri(&mut self, a: Vec3, b: Vec3, c: Vec3, col: Color) {
-        if self.0.last().map_or(true, |m| m.vertices.len() > 29990) {
+        if self.0.last().is_none_or(|m| m.vertices.len() > 29990) {
             self.0.push(Mesh {
                 vertices: vec![],
                 indices: vec![],
@@ -624,7 +624,6 @@ impl World {
                     UniformDesc::new("fast", UniformType::Float1),
                     UniformDesc::new("eye", UniformType::Float3),
                 ],
-                ..Default::default()
             },
         )
         .unwrap();
@@ -660,7 +659,6 @@ impl World {
                     UniformDesc::new("sun", UniformType::Float3),
                     UniformDesc::new("clock", UniformType::Float1),
                 ],
-                ..Default::default()
             },
         )
         .unwrap();
@@ -795,7 +793,7 @@ impl World {
             .collect();
         let reset = self.origin.is_none() || g.resync;
         if reset {
-            for (i, p) in self.pixels.chunks_exact_mut(4).enumerate() {
+            for (i, p) in self.pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 let id = g.tiles[center(i)] as usize;
                 if id != 255 {
                     p[..3].copy_from_slice(&palette[id]);
@@ -832,10 +830,18 @@ impl World {
         if reset || self.origin != Some((x, z)) || !roads().eq(self.roads.iter()) {
             self.origin = Some((x, z));
             self.roads = roads().cloned().collect();
-            for (row, buf) in self.local.chunks_exact_mut(DETAIL * 4).enumerate() {
+            for (row, buf) in self
+                .local
+                .as_chunks_mut::<{ DETAIL * 4 }>()
+                .0
+                .iter_mut()
+                .enumerate()
+            {
                 let offset = (row + z) * W + x;
                 for (p, &id) in buf
-                    .chunks_exact_mut(4)
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
                     .zip(&g.tiles[offset..offset + DETAIL])
                 {
                     p[..3].copy_from_slice(&palette[if id == 255 { 0 } else { id as usize }]);
@@ -1813,6 +1819,10 @@ impl World {
 }
 
 /// A marching soldier: legs, tunic in the realm's color, head, helmet and spear.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Draw calls pass pose and animation state directly"
+)]
 fn soldier(
     b: &mut Batch,
     p: Vec3,

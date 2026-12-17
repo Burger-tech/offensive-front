@@ -1,0 +1,27 @@
+name: Rust checks
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: node check-version.mjs
+      - run: rustup component add rustfmt clippy
+      - name: Check simulation and client
+        shell: bash
+        run: |
+          for manifest in Cargo.toml desktop/Cargo.toml; do
+            cargo fmt --manifest-path "$manifest" --check
+            cargo clippy --manifest-path "$manifest" --locked -- -D warnings
+            cargo test --manifest-path "$manifest" --release --locked
+          done
