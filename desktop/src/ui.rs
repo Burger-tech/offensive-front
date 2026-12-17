@@ -1047,6 +1047,7 @@ impl<'a> Ui<'a> {
             && (is_mouse_button_down(MouseButton::Left) || self.click)
             && !pause_menu
         {
+            a.tutorial.record(crate::Action::Navigate);
             a.focus = vec3(
                 (self.mouse.x - mx - 5.) / 214. * W as f32,
                 0.,
@@ -1286,6 +1287,28 @@ impl<'a> Ui<'a> {
                 self.center(&a.notice, w / 2., top + 318. + tall, 16., GOLD)
             }
         }
+        if a.panel < 3 && a.game.winner == 0 && a.game.realms[a.id].area > 0 {
+            let x = w / 2. - 384.;
+            let y = 123.;
+            if let Some((label, text)) =
+                a.tutorial
+                    .prompt(a.panel, a.placing, a.paused, a.force, get_time())
+            {
+                box_at(x, y, 768., 54.);
+                self.area(x, y, 768., 54.);
+                self.text(&label, x + 16., y + 33., 17., GOLD);
+                self.text(text, x + 116., y + 33., 16., WHITE);
+                if self.button("Skip", x + 680., y + 8., 80., false) {
+                    a.tutorial.finish();
+                }
+            } else if a.panel == 0 && a.placing.is_none() {
+                if let Some(text) = a.tutorial.hint(&a.game.realms[a.id], a.hover, get_time()) {
+                    box_at(x + 74., y, 620., 40.);
+                    self.area(x + 74., y, 620., 40.);
+                    self.center(text, w / 2., y + 26., 17., GOLD);
+                }
+            }
+        }
         if pause_menu {
             self.click = is_mouse_button_released(MouseButton::Left);
             self.menu(a, font)
@@ -1301,7 +1324,7 @@ impl<'a> Ui<'a> {
         let title = match a.panel {
             4 if cfg!(target_arch = "wasm32") => "Online multiplayer",
             4 => "Multiplayer",
-            5 => "Field guide",
+            5 => "Controls",
             6 if a.game.winner == a.id => "Victory",
             6 => "Match complete",
             _ => "Offensive Front",
@@ -1336,7 +1359,7 @@ impl<'a> Ui<'a> {
                 } else {
                     "Online & LAN multiplayer"
                 },
-                "Field guide",
+                "Controls",
                 "",
                 "Quit to desktop",
             ]
@@ -1372,6 +1395,9 @@ impl<'a> Ui<'a> {
                         crate::audio::EFFECTS.store(!fx, Relaxed);
                         crate::audio::save()
                     }
+                    continue;
+                }
+                if i == 3 && (a.host.is_some() || a.client.is_some()) {
                     continue;
                 }
                 if cfg!(target_arch = "wasm32") && i == 5 {
@@ -1513,23 +1539,29 @@ impl<'a> Ui<'a> {
             }
         } else {
             for (i, s) in [
-                "1h: 55% or all capitals. 2h: most land wins.",
-                "Click frontiers for six fronts; far shores send fleets.",
-                "F fort   /   P port   /   N warship   /   Y trade route",
-                "Click open water to move your nearest warship.",
-                "B   Draw a road from your land to a partner.",
-                "Shift + Wheel  or  [ ]     Adjust attack force",
-                "WASD or drag     Pan      /      Wheel     Zoom",
-                "Q / E     Orbit      /      T / G     Tilt      /      H     Home",
-                "1–4   Orders, build, economy, trade",
-                "Space     Pause      /      Tab     Change speed",
-                "Escape  Menu   /   F11  Fullscreen   /   M  Music",
-                "X  Grid   /   F2  Quality   /   F6  Photo   /   F7  Light",
+                "Win: 55% or all capitals at 1h; most land at 2h",
+                "1 Conquer   /   2 Build   /   3 Economy   /   4 Trade",
+                "Space   Pause or play     /     Tab   Cycle speed",
+                "Click land to attack; distant shores send fleets",
+                "[ ] or Shift + wheel   Change attack force",
+                "Click front to visit   /   x recall one   /   R recall all",
+                "F Fort   /   P Port   /   N Warship   /   Y Trade route",
+                "Click water to move the nearest warship",
+                "B Draw road   /   Backspace undo   /   Esc cancel",
+                "Ctrl + click   Rally beacon     /     X   Survey grid",
+                "WASD or drag   Pan     /     Wheel   Zoom",
+                "Q E   Orbit     /     T G   Tilt     /     H   Home",
+                "Click minimap to travel or snap to a capital",
+                "Esc Menu   /   F11 Fullscreen   /   M Music",
+                "F2 Quality   /   F3 FPS   /   F4 Ray tracing (PC)",
+                "F6 Photo mode   /   F7 Cycle lighting",
+                "F8 Screenshot (PC, FRONT_SCREENSHOTS set)",
+                "Enter Start or join   /   Ctrl + V Paste address (PC)",
             ]
             .iter()
             .enumerate()
             {
-                self.text(s, x + 32., y + 103. + i as f32 * 28., 18., WHITE)
+                self.text(s, x + 32., y + 89. + i as f32 * 19., 16., WHITE)
             }
             if self.button("Back", x + 32., y + 429., 442., true) {
                 a.panel = if a.welcome { 7 } else { 3 }
@@ -1638,9 +1670,33 @@ impl Ui<'_> {
             a.game.eras = !a.game.eras;
             crate::settings::set_flag("eras", a.game.eras);
         }
-        if self.button("Start campaign", left, y + 342., 401., true)
+        let first = !a.tutorial.finished();
+        let alternate = self.button(
+            if !first {
+                "Replay tutorial"
+            } else {
+                "Skip tutorial"
+            },
+            left + 206.,
+            y + 342.,
+            195.,
+            false,
+        );
+        if self.button(
+            if first {
+                "Guided campaign"
+            } else {
+                "Start campaign"
+            },
+            left,
+            y + 342.,
+            195.,
+            true,
+        ) || alternate
             || is_key_pressed(KeyCode::Enter)
         {
+            a.tutorial
+                .start(if alternate { !first } else { first }, a.force);
             a.welcome = false;
             a.panel = 0;
         }
@@ -1657,7 +1713,7 @@ impl Ui<'_> {
         ) {
             a.enter(4)
         }
-        if self.button("Field guide", left, y + 428., 134., false) {
+        if self.button("Controls", left, y + 428., 134., false) {
             a.enter(5)
         }
         if self.button("Watch replay", left + 140., y + 428., 155., false) {
