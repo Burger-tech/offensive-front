@@ -42,12 +42,16 @@ fn conf() -> macroquad::conf::Conf {
 }
 mod audio;
 mod net;
+mod replay;
 mod trade;
 mod ui;
 use net::{Client, Host, PORT};
 struct App {
     game: Game,
     market: trade::Exchange,
+    playback: Option<replay::Playback>,
+    #[cfg(not(target_arch = "wasm32"))]
+    library: Option<(Vec<std::path::PathBuf>, usize)>,
     receipt: usize,
     partner: usize,
     welcome: bool,
@@ -163,9 +167,15 @@ impl App {
         let mut human = vec![false; N + 1];
         human[1] = true;
         let mini = Texture2D::from_rgba8(240, 150, &mini(&game));
+        let mut market = trade::Exchange::default();
+        market.recording = Some(replay::Replay::new(&game));
+        market.daily(&game);
         Self {
             game,
-            market: trade::Exchange::default(),
+            market,
+            playback: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            library: None,
             receipt: 0,
             partner: 2,
             welcome: true,
@@ -457,6 +467,9 @@ impl App {
         }
     }
     fn toggle(&mut self) {
+        if self.playback.as_ref().is_some_and(|p| !p.status.is_empty()) {
+            return;
+        }
         if self.client.is_none() {
             self.paused = !self.paused
         } else {
@@ -468,6 +481,7 @@ impl App {
             self.speed = match self.speed {
                 1 => 3,
                 3 => 6,
+                6 if self.playback.is_some() => 16,
                 _ => 1,
             }
         } else {
@@ -475,6 +489,9 @@ impl App {
         }
     }
     fn order(&mut self, key: &str, a: usize, b: usize) {
+        if self.playback.is_some() {
+            return;
+        }
         if let Some(c) = &self.client {
             if key == "attack" {
                 audio::play(Sfx::March)
@@ -772,7 +789,15 @@ impl App {
                     }
                     let old = self.game.realms[self.id].build;
                     let forts = self.game.realms[self.id].forts.len();
+                    let recording = if s.winner != 0 && self.game.winner != 0 {
+                        self.market.recording.take()
+                    } else if s.winner != 0 {
+                        s.replay
+                    } else {
+                        None
+                    };
                     self.market = s.market;
+                    self.market.recording = recording;
                     self.game.difficulty = s.difficulty;
                     self.game.eras = s.eras;
                     let previous = std::mem::replace(&mut self.game.realms, s.realms);
@@ -818,7 +843,9 @@ impl App {
         }
     }
     fn camera(&mut self, dt: f32) -> Camera3D {
-        if is_key_pressed(KeyCode::Escape) && self.placing.is_some() {
+        if is_key_pressed(KeyCode::Escape) && self.playback.is_some() {
+            self.toggle();
+        } else if is_key_pressed(KeyCode::Escape) && self.placing.is_some() {
             self.placing = None;
             self.say("Placement cancelled");
         } else if is_key_pressed(KeyCode::Escape) {
@@ -872,7 +899,7 @@ impl App {
             };
         }
         if self.panel < 3 || self.panel == 8 {
-            if is_key_pressed(KeyCode::Key4) {
+            if self.playback.is_none() && is_key_pressed(KeyCode::Key4) {
                 self.panel = 8
             }
             let axis = |a, b| is_key_down(a) as i32 as f32 - is_key_down(b) as i32 as f32;
@@ -967,7 +994,10 @@ impl App {
                 (KeyCode::Y, Place::Route),
                 (KeyCode::B, Place::Road),
             ] {
-                if is_key_pressed(key) && self.game.realms[self.id].area > 0 {
+                if self.playback.is_none()
+                    && is_key_pressed(key)
+                    && self.game.realms[self.id].area > 0
+                {
                     self.place(mode)
                 }
             }
@@ -975,7 +1005,7 @@ impl App {
                 .iter()
                 .enumerate()
             {
-                if is_key_pressed(*key) {
+                if self.playback.is_none() && is_key_pressed(*key) {
                     self.panel = i
                 }
             }
@@ -1408,8 +1438,11 @@ async fn main() {
             a.ground = world.heights.clone();
             a.game.resync = true;
             refresh = 1.;
+            elapsed = 0.;
             end = 0
         }
+        #[cfg(target_arch = "wasm32")]
+        replay::poll(&mut a);
         a.network();
         if a.ground.0.is_empty() {
             continue;
@@ -1421,9 +1454,9 @@ async fn main() {
         {
             elapsed += dt * a.speed as f32;
             let tick = 1. / TICKS_PER_SEC as f32;
-            while elapsed >= tick && a.game.winner == 0 {
+            while elapsed >= tick && a.game.winner == 0 && !a.paused {
                 elapsed -= tick;
-                a.game.desktop_tick(&a.human)
+                a.advance()
             }
             a.lerp = elapsed / tick;
         } else {
@@ -1439,16 +1472,19 @@ async fn main() {
         refresh += dt;
         if refresh >= 0.05 {
             if let Some(h) = &mut a.host {
-                a.market.prune(&a.game, &a.human);
+                if a.game.winner == 0 {
+                    if let Some(r) = &mut a.market.recording {
+                        r.sync(&a.game, &a.human);
+                    }
+                    a.market.prune(&a.game, &a.human);
+                }
                 h.publish(&a.game, &mut a.human, a.speed, a.paused, &a.market)
             }
             world.update(&a.game, a.view.0, a.view.1);
             a.labels = world.labels.clone();
             a.chronicle();
             a.march();
-            if a.client.is_none() {
-                a.market.daily(&a.game);
-            }
+
             a.record();
             audio::intensity(
                 a.game
@@ -1469,7 +1505,9 @@ async fn main() {
         }
         if a.game.winner != end {
             end = a.game.winner;
-            if end != 0 {
+            if end != 0 && a.playback.is_none() {
+                #[cfg(not(target_arch = "wasm32"))]
+                a.save_replay();
                 audio::play(if end == a.id {
                     Sfx::Victory
                 } else {
@@ -1550,7 +1588,7 @@ async fn main() {
             && (!a.moved || a.placing == Some(Place::Road))
             && !ui.used
         {
-            if a.panel == 0 {
+            if a.panel == 0 && a.playback.is_none() {
                 a.pick(&camera)
             } else if a.panel < 3 || a.panel == 8 {
                 a.panel = 0

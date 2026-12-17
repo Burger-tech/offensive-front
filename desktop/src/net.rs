@@ -16,6 +16,7 @@ pub const PORT: u16 = 5175;
 pub struct OrderMsg(pub String, pub usize, pub usize);
 #[derive(Deserialize)]
 pub struct State {
+    pub replay: Option<crate::replay::Replay>,
     pub market: Exchange,
     pub difficulty: usize,
     pub eras: bool,
@@ -112,6 +113,7 @@ use rtc::Wire;
 #[path = "online.rs"]
 mod online;
 struct Guest {
+    sent_replay: bool,
     wire: Wire,
     fresh: bool,
     rejected: bool,
@@ -158,6 +160,7 @@ impl Host {
         if let Some(wire) = incoming {
             if let Some(i) = (2..=N).find(|&i| self.guests[i].is_none() && g.realms[i].area > 0) {
                 self.guests[i] = Some(Guest {
+                    sent_replay: false,
                     wire,
                     fresh: true,
                     rejected: false,
@@ -201,6 +204,7 @@ impl Host {
                 // construct an intermediate JSON tree for each connected player.
                 #[derive(Serialize)]
                 struct Snapshot<'a> {
+                    replay: Option<&'a crate::replay::Replay>,
                     market: &'a Exchange,
                     difficulty: usize,
                     eras: bool,
@@ -217,6 +221,12 @@ impl Host {
                     rejected: bool,
                 }
                 let state = Snapshot {
+                    replay: if g.winner != 0 && !peer.sent_replay {
+                        peer.sent_replay = true;
+                        market.recording.as_ref().filter(|r| !r.full())
+                    } else {
+                        None
+                    },
                     market,
                     difficulty: g.difficulty,
                     eras: g.eras,

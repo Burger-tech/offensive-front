@@ -590,7 +590,7 @@ mod backend {
 
 /// Persist the two toggles between sessions.
 #[cfg(not(target_arch = "wasm32"))]
-fn settings_path() -> Option<std::path::PathBuf> {
+pub(crate) fn settings_path() -> Option<std::path::PathBuf> {
     let base = if cfg!(windows) {
         std::env::var_os("APPDATA").map(|p| std::path::PathBuf::from(p).join("OffensiveFront"))
     } else {

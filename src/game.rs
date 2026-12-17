@@ -1,7 +1,7 @@
 pub use crate::geography::*;
-use rand::Rng;
+use rand::{Rng, SeedableRng};
 use serde::Serialize;
-use std::collections::HashSet;
+use std::collections::BTreeSet;
 pub fn cell(i: usize) -> usize {
     i % W / SCALE + (i / W / SCALE) * CW
 }
@@ -522,7 +522,7 @@ pub struct Realm {
     #[serde(default)]
     pub prizes: (u32, i64),
     #[serde(skip)]
-    pub edge: HashSet<usize>,
+    pub edge: BTreeSet<usize>,
     #[serde(skip)]
     carry: [i64; 4],
 }
@@ -552,7 +552,7 @@ impl Realm {
             ledger: 0,
             losses: [0; 3],
             prizes: (0, 0),
-            edge: HashSet::new(),
+            edge: BTreeSet::new(),
             carry: [0; 4],
         }
     }
@@ -665,6 +665,7 @@ impl Realm {
     }
 }
 pub struct Game {
+    pub seed: u64,
     pub realms: Vec<Realm>,
     pub steps: u64,
     pub winner: usize,
@@ -680,6 +681,7 @@ pub struct Game {
 impl Game {
     pub fn new() -> Self {
         let mut g = Self {
+            seed: rand::random(),
             realms: (0..=N).map(|_| Realm::new()).collect(),
             steps: 0,
             winner: 0,
@@ -1482,7 +1484,12 @@ impl Game {
             }
             w.border = border;
             w.border.sort_unstable_by_key(|&i| {
-                std::cmp::Reverse((i % W).abs_diff(t % W).pow(2) + (i / W).abs_diff(t / W).pow(2))
+                (
+                    std::cmp::Reverse(
+                        (i % W).abs_diff(t % W).pow(2) + (i / W).abs_diff(t / W).pow(2),
+                    ),
+                    i,
+                )
             });
             w.age = 0;
         }
@@ -1628,7 +1635,7 @@ impl Game {
                 })
                 .collect();
             if !options.is_empty() {
-                let pick = options[rng.gen_range(0..options.len())];
+                let pick = options[rng.gen_range(0..options.len() as u32) as usize];
                 self.command(id, "route", pick, 0);
             }
         }
@@ -1637,7 +1644,7 @@ impl Game {
             && r.warships.len() < [1, 2, 3][mode]
             && r.gold > r.warship_price() + 500
         {
-            let p = r.ports[rng.gen_range(0..r.ports.len())];
+            let p = r.ports[rng.gen_range(0..r.ports.len() as u32) as usize];
             let station = (0..60)
                 .map(|_| {
                     let (dx, dz) = (rng.gen_range(-50i64..=50), rng.gen_range(-50i64..=50));
@@ -1658,7 +1665,7 @@ impl Game {
         }
         let home = CAPITALS[id - 1];
         let stride = (r.edge.len() / 48).max(1);
-        let skip = rng.gen_range(0..stride);
+        let skip = rng.gen_range(0..stride as u32) as usize;
         let mut best: Option<(i64, usize)> = None;
         for &i in r.edge.iter().skip(skip).step_by(stride) {
             let Some(threat) = adjacent(i)
@@ -1707,7 +1714,7 @@ impl Game {
         let home = CAPITALS[id - 1];
         let mut best: Option<(i64, usize)> = None;
         for _ in 0..40 {
-            let i = self.beaches[rng.gen_range(0..self.beaches.len())];
+            let i = self.beaches[rng.gen_range(0..self.beaches.len() as u32) as usize];
             let v = self.tiles[i] as usize;
             if water(i) || v == id || r.allied(v) || !coastal(i) {
                 continue;
@@ -1732,7 +1739,8 @@ impl Game {
     fn simulate(&mut self, human: &[bool], compound: bool) {
         self.steps += 1;
         let era = self.era();
-        let mut rng = rand::thread_rng();
+        // One reproducible stream per tick. Sample indices as u32 even on 64-bit hosts.
+        let mut rng = rand::rngs::StdRng::seed_from_u64(self.seed.wrapping_add(self.steps));
         for id in 1..=N {
             let r = &mut self.realms[id];
             if r.area == 0 {
@@ -1742,7 +1750,11 @@ impl Game {
             if !human[id] && self.steps % 20 == 0 {
                 let mode = self.difficulty.min(2);
                 if self.steps % [440, 280, 160][mode] == 0 && r.gold > 700 {
-                    r.buy(if r.food < 500 { 0 } else { rng.gen_range(1..4) });
+                    r.buy(if r.food < 500 {
+                        0
+                    } else {
+                        rng.gen_range(1u32..4) as usize
+                    });
                 }
                 if compound
                     && self.steps % [900, 560, 320][mode] == 0
@@ -1781,7 +1793,7 @@ impl Game {
                         options.retain(|&i| self.tiles[i] == 0)
                     }
                     if !options.is_empty() {
-                        let mut target = options[rng.gen_range(0..options.len())];
+                        let mut target = options[rng.gen_range(0..options.len() as u32) as usize];
                         if compound {
                             // Veteran bots prefer under-defended neighbors and make a push toward their capital.
                             if let Some(enemy) = options
@@ -1841,6 +1853,36 @@ impl Game {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn scripted_determinism() {
+        fn run() -> u64 {
+            use std::hash::{Hash, Hasher};
+            let mut g = Game::desktop();
+            g.seed = 23456;
+            g.difficulty = 2;
+            let mut seats = [false; N + 1];
+            seats[1] = true;
+            let mut hash = std::collections::hash_map::DefaultHasher::new();
+            for tick in 0..3000 {
+                if tick % 250 == 0 {
+                    g.command(1, "attack", CAPITALS[0] + 40 + tick / 25, 40);
+                    g.command(1, "tax", tick / 100, 0);
+                }
+                g.desktop_tick(&seats);
+                if tick % 500 == 499 {
+                    serde_json::to_vec(&g.realms).unwrap().hash(&mut hash);
+                    for realm in &g.realms {
+                        realm.edge.hash(&mut hash);
+                        realm.carry.hash(&mut hash);
+                    }
+                    g.winner.hash(&mut hash);
+                }
+            }
+            hash.write(&g.tiles);
+            hash.finish()
+        }
+        assert_eq!(run(), run());
+    }
     #[test]
     fn controls_and_territory() {
         let mut game = Game::new();
