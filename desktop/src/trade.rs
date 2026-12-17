@@ -1,12 +1,21 @@
 use crate::game::*;
 use serde::{Deserialize, Serialize};
 
+pub const GOLD_LOT: i64 = 200;
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Kind {
+    Food,
+    Alliance,
+    Nap,
+    Gift,
+    Tribute,
+}
 #[derive(Clone, Copy, Serialize, Deserialize)]
 pub struct Offer {
     pub from: usize,
     pub to: usize,
     pub importing: bool,
-    pub alliance: bool,
+    pub kind: Kind,
     pub price: i64,
     pub expires: u64,
     pub serial: usize,
@@ -118,15 +127,51 @@ impl Exchange {
             return false;
         }
         g.pact(a, b, true);
-        self.pending
-            .retain(|o| !o.alliance || !(o.from == a && o.to == b || o.to == a && o.from == b));
+        self.pending.retain(|o| {
+            !matches!(o.kind, Kind::Alliance | Kind::Nap)
+                || !(o.from == a && o.to == b || o.to == a && o.from == b)
+        });
         self.notify(a, "Alliance signed • mutual attacks blocked");
         self.notify(b, "Alliance signed • mutual attacks blocked");
         true
     }
     fn settle(&mut self, g: &mut Game, o: Offer) -> bool {
-        if o.alliance {
-            return self.sign(g, o.from, o.to);
+        let (a, b) = (o.from, o.to);
+        match o.kind {
+            Kind::Alliance => return self.sign(g, a, b),
+            Kind::Nap => {
+                if g.realms[a].allied(b) {
+                    return false;
+                }
+                g.non_aggression(a, b);
+                self.pending
+                    .retain(|p| !(p.kind == Kind::Nap && p.from == b && p.to == a));
+                self.notify(a, "Non-aggression signed • 180 days");
+                self.notify(b, "Non-aggression signed • 180 days");
+                return true;
+            }
+            Kind::Gift | Kind::Tribute => {
+                let gift = o.kind == Kind::Gift;
+                let (payer, recipient) = if gift { (a, b) } else { (b, a) };
+                if g.realms[payer].gold < GOLD_LOT || (!gift && !Self::can_demand(g, a, b)) {
+                    self.notify(a, "Transfer no longer available");
+                    self.notify(b, "Transfer no longer available");
+                    return false;
+                }
+                g.realms[payer].gold -= GOLD_LOT;
+                g.realms[recipient].gold += GOLD_LOT;
+                if gift {
+                    g.realms[b].relations[a].adjust(15);
+                } else {
+                    let m = &mut g.realms[b].relations[a];
+                    m.adjust(-20);
+                    m.demand_after = g.steps + NAP;
+                }
+                self.notify(payer, "Sent 200 gold");
+                self.notify(recipient, "Received 200 gold");
+                return true;
+            }
+            Kind::Food => {}
         }
         let (buyer, seller) = o.parties();
         if g.realms[buyer].area == 0
@@ -142,9 +187,33 @@ impl Exchange {
         g.realms[buyer].food += 500;
         g.realms[seller].gold += o.price;
         g.realms[seller].food -= 500;
+        g.realms[buyer].relations[seller].adjust(5);
+        g.realms[seller].relations[buyer].adjust(5);
         self.notify(buyer, &format!("Imported 500 food for {} gold", o.price));
         self.notify(seller, &format!("Exported 500 food for {} gold", o.price));
         true
+    }
+    fn can_demand(g: &Game, a: usize, b: usize) -> bool {
+        g.realms[a].army > g.realms[b].army
+            && g.realms[b].relations[a].demand_after <= g.steps
+            && g.neighbours(a, b)
+    }
+    pub fn valid_offers(&self, now: u64) -> bool {
+        let mut seen = [false; N + 1];
+        self.pending.iter().all(|o| {
+            (1..=N).contains(&o.from)
+                && (1..=N).contains(&o.to)
+                && o.from != o.to
+                && !std::mem::replace(&mut seen[o.from], true)
+                && o.serial > 0
+                && o.serial <= self.serial
+                && o.expires > now
+                && o.expires - now <= 120 * DAY
+                && match o.kind {
+                    Kind::Food => (110..=270).contains(&o.price),
+                    _ => !o.importing && o.price == 0,
+                }
+        })
     }
     pub fn prune(&mut self, g: &Game, human: &[bool]) {
         let mut expired = vec![];
@@ -218,44 +287,77 @@ impl Exchange {
                 }
                 true
             }
-            "dissolve" if g.realms[id].allied(a) => {
-                g.pact(id, a, false);
-                self.notify(id, "Alliance ended");
-                self.notify(a, "Your ally ended the pact");
+            "dissolve" if g.realms[id].protected(a) => {
+                g.betray(id, a);
+                self.notify(id, "Pact broken • trust damaged");
+                self.notify(a, "Your partner broke the pact");
                 true
             }
-            "ally" if (1..=N).contains(&a) && id != a && g.realms[a].area > 0 => {
+            "ally" | "nap" | "gift" | "tribute"
+                if (1..=N).contains(&a) && id != a && g.realms[a].area > 0 =>
+            {
                 if self.pending.iter().any(|o| o.from == id) {
                     self.notify(id, "Withdraw your pending offer first");
                     return false;
                 }
-                if g.realms[id].allied(a)
-                    || g.realms[id].allies.count_ones() >= 2
-                    || g.realms[a].allies.count_ones() >= 2
-                {
-                    self.notify(id, "Two allies maximum per nation");
-                    return false;
-                }
-                if !human[a] {
-                    if g.realms[id].army * 3 < g.realms[a].army {
-                        self.notify(id, "Bot declined • build a stronger army");
+                let me = &g.realms[id];
+                let partner = &g.realms[a];
+                let kind = match key {
+                    "ally" => {
+                        if me.allied(a)
+                            || me.allies.count_ones() >= 2
+                            || partner.allies.count_ones() >= 2
+                        {
+                            self.notify(id, "Two allies maximum per nation");
+                            return false;
+                        }
+                        Kind::Alliance
+                    }
+                    "nap" if !me.allied(a) => Kind::Nap,
+                    "gift" if me.gold >= GOLD_LOT => Kind::Gift,
+                    "tribute" if Self::can_demand(g, id, a) && partner.gold >= GOLD_LOT => {
+                        Kind::Tribute
+                    }
+                    "tribute" => {
+                        self.notify(id, "Need weaker neighbour, 200 gold & no cooldown");
                         return false;
                     }
-                    return self.sign(g, id, a);
-                }
+                    _ => {
+                        self.notify(id, "Offer unavailable");
+                        return false;
+                    }
+                };
                 self.serial += 1;
-                self.pending.push(Offer {
+                let offer = Offer {
                     from: id,
                     to: a,
                     price: 0,
-                    alliance: true,
+                    kind,
                     importing: false,
-                    expires: g.steps + 2400,
+                    expires: g.steps + 120 * DAY,
                     serial: self.serial,
-                });
-                self.notify(id, "Alliance proposed");
-                self.notify(a, "New alliance proposal • press 4");
-                true
+                };
+                if human[a] {
+                    self.pending.push(offer);
+                    self.notify(id, "Proposal sent");
+                    self.notify(a, "New diplomatic offer • press 4");
+                    return true;
+                }
+                // Strength in percent, capped so hostile memories can outweigh force.
+                let strength = (100 * me.army / partner.army.max(1)).min(200);
+                let opinion = partner.relations[id].opinion(g.steps) as i64;
+                let agrees = match kind {
+                    Kind::Alliance => strength.min(100) + 2 * opinion >= 33,
+                    Kind::Nap => strength.min(100) + 2 * opinion >= 15,
+                    Kind::Tribute => partner.gold >= GOLD_LOT + 200 && strength + opinion >= 150,
+                    Kind::Gift => true,
+                    Kind::Food => unreachable!(),
+                };
+                if !agrees {
+                    self.notify(id, "Bot refused • check strength, opinion and reserves");
+                    return false;
+                }
+                self.settle(g, offer)
             }
             "accept" | "decline" | "cancel" => {
                 let Some(index) = self.pending.iter().position(|o| {
@@ -302,9 +404,9 @@ impl Exchange {
                     to: a,
                     price,
                     importing,
-                    alliance: false,
+                    kind: Kind::Food,
                     serial: self.serial,
-                    expires: g.steps + 2400,
+                    expires: g.steps + 120 * DAY,
                 };
                 let (buyer, seller) = o.parties();
                 if g.realms[buyer].gold < price || g.realms[seller].food < 500 {
@@ -350,6 +452,7 @@ mod tests {
         assert_eq!(g.realms[1].gold + g.realms[2].gold, 2500);
         assert!(e.command(&mut g, &h, 1, "import", 3, cost));
         assert_eq!(g.realms[3].food, 340);
+        assert_eq!(g.realms[3].relations[1].goodwill, 5);
         assert!(!e.command(&mut g, &h, 1, "import", 3, cost));
     }
 }
@@ -357,6 +460,66 @@ mod tests {
 #[cfg(test)]
 mod pact_tests {
     use super::*;
+    #[test]
+    fn renewal_expiry_and_betrayal() {
+        let mut g = Game::desktop();
+        let mut market = Exchange::default();
+        let h = [true; N + 1];
+        let t = (W..g.tiles.len() - W)
+            .find(|&i| g.tiles[i] == 0 && g.tiles[i - 1] == 1)
+            .unwrap();
+        g.tiles[t] = 2;
+        g.pact(1, 3, true);
+        g.pact(1, 4, true);
+        for serial in 1..=2 {
+            g.steps += 50;
+            assert!(market.command(&mut g, &h, 1, "nap", 2, 0));
+            assert!(market.valid_offers(g.steps));
+            assert!(market.command(&mut g, &h, 2, "accept", serial, 0));
+            assert_eq!(g.realms[1].relations[2].nap_until, g.steps + NAP);
+            assert!(!g.realms[2].allied(1));
+            assert!(!g.hostile_ships(2, 1));
+            assert!(!g.command(1, "attack", t, 50));
+        }
+        g.steps += NAP - 1;
+        g.desktop_tick(&h);
+        assert!(!g.realms[2].protected(1));
+        assert!(g.command(1, "attack", t, 50));
+        assert_eq!(g.realms[2].relations[1].betrayed_until, g.steps + DISTRUST);
+        assert_eq!(g.realms[1].relations[2].betrayed_until, 0);
+    }
+    #[test]
+    fn gifts_and_demands_check_consent_strength_and_memory() {
+        let mut g = Game::desktop();
+        let mut market = Exchange::default();
+        let mut h = [true; N + 1];
+        assert!(market.command(&mut g, &h, 1, "gift", 2, usize::MAX));
+        assert_eq!(g.realms[1].gold, 1250);
+        assert!(market.command(&mut g, &h, 2, "decline", 1, 0));
+        assert_eq!(g.realms[2].gold, 1250);
+        assert!(market.command(&mut g, &h, 1, "gift", 2, 0));
+        assert!(market.command(&mut g, &h, 2, "accept", 2, 0));
+        assert_eq!(g.realms[2].gold, 1450);
+        assert_eq!(g.realms[2].relations[1].goodwill, 15);
+        let t = (W..g.tiles.len() - W)
+            .find(|&i| g.tiles[i] == 0 && g.tiles[i - 1] == 1)
+            .unwrap();
+        g.tiles[t] = 2;
+        assert!(!market.command(&mut g, &h, 1, "tribute", 2, 0));
+        g.realms[1].army = 4500;
+        assert!(market.command(&mut g, &h, 1, "tribute", 2, 0));
+        g.realms[1].army = 3000;
+        assert!(!market.command(&mut g, &h, 2, "accept", 3, 0));
+        g.realms[1].army = 4500;
+        h[2] = false;
+        assert!(market.command(&mut g, &h, 1, "tribute", 2, 0));
+        assert_eq!((g.realms[1].gold, g.realms[2].gold), (1250, 1250));
+        g.steps += NAP;
+        assert!(!market.command(&mut g, &h, 1, "tribute", 2, 0));
+        assert!(market.command(&mut g, &h, 1, "nap", 2, 0));
+        assert!(market.command(&mut g, &h, 1, "dissolve", 2, 0));
+        assert!(!market.command(&mut g, &h, 1, "ally", 2, 0));
+    }
     #[test]
     fn consent_and_ceasefire() {
         let mut g = Game::desktop();

@@ -32,6 +32,36 @@ pub struct State {
     pub fresh: bool,
     pub rejected: bool,
 }
+// LAN and WebRTC (including wasm) share this snapshot decoder.
+fn valid_diplomacy(realms: &[Realm], now: u64) -> bool {
+    realms.iter().enumerate().all(|(i, r)| {
+        r.allies.count_ones() <= 2
+            && r.allies >> (N + 1) == 0
+            && r.relations.iter().enumerate().all(|(j, m)| {
+                let reverse = &realms[j];
+                let pair = i != 0 && j != 0 && i != j;
+                (-100..=100).contains(&m.goodwill)
+                    && (pair
+                        || (m.goodwill == 0
+                            && m.nap_until == 0
+                            && m.grace_until == 0
+                            && m.betrayed_until == 0
+                            && m.demand_after == 0
+                            && !r.allied(j)))
+                    && r.allied(j) == reverse.allied(i)
+                    && m.nap_until == reverse.relations[i].nap_until
+                    && m.grace_until == reverse.relations[i].grace_until
+                    && (m.nap_until == 0
+                        || (!r.allied(j)
+                            && m.grace_until == 0
+                            && m.nap_until > now
+                            && m.nap_until - now <= NAP))
+                    && m.grace_until <= now.saturating_add(GRACE)
+                    && m.betrayed_until <= now.saturating_add(DISTRUST)
+                    && m.demand_after <= now.saturating_add(NAP)
+            })
+    })
+}
 #[cfg(not(target_arch = "wasm32"))]
 struct Wire {
     tx: tokio::sync::mpsc::Sender<Vec<u8>>,
@@ -288,12 +318,10 @@ impl Client {
                 if !matches!(s.speed, 1 | 3 | 6)
                     || (s.fresh && s.runs.is_none())
                     || s.difficulty > 2
-                    || s.market
-                        .pending
-                        .iter()
-                        .any(|o| !(1..=N).contains(&o.from) || !(1..=N).contains(&o.to))
+                    || !s.market.valid_offers(s.steps)
                     || !(2..=N).contains(&s.seat)
                     || s.realms.len() != N + 1
+                    || !valid_diplomacy(&s.realms, s.steps)
                     || s.humans.len() != N + 1
                     || s.tiles.iter().any(|&n| n / 16 >= MAP.len() || n % 16 > N)
                     || s.winner > N
@@ -343,6 +371,21 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn snapshot_rejects_asymmetric_pacts_and_invalid_memory() {
+        let mut g = Game::desktop();
+        g.non_aggression(1, 2);
+        g.realms[2].relations[1].adjust(15);
+        let mut realms: Vec<Realm> =
+            serde_json::from_slice(&serde_json::to_vec(&g.realms).unwrap()).unwrap();
+        assert!(valid_diplomacy(&realms, 0));
+        assert_eq!(realms[2].relations[1].goodwill, 15);
+        realms[2].relations[1].goodwill = 101;
+        assert!(!valid_diplomacy(&realms, 0));
+        realms[2].relations[1].goodwill = 0;
+        realms[1].relations[2].nap_until = 0;
+        assert!(!valid_diplomacy(&realms, 0));
+    }
     // Explicit opt-in only: this test uses public PeerJS signaling with a real browser.
     #[test]
     #[ignore = "requires a browser peer; run FRONT_CROSSPLAY=1 node check-rooms.mjs"]
