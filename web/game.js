@@ -42,6 +42,12 @@
     front_random(ptr, len) {
       crypto.getRandomValues(new Uint8Array(wasm_memory.buffer, ptr, len));
     },
+    front_tutorial(value) {
+      try {
+        if (value >= 0) localStorage.setItem('front.tutorial', value);
+        return Number(localStorage.getItem('front.tutorial') ?? 0);
+      } catch { return 0; }
+    },
     front_settings(value) {
       try {
         if (value >= 0) localStorage.setItem('front.audio', value);

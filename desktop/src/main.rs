@@ -43,14 +43,17 @@ fn conf() -> macroquad::conf::Conf {
 mod audio;
 mod net;
 mod trade;
+mod tutorial;
 mod ui;
 use net::{Client, Host, PORT};
+use tutorial::Action;
 struct App {
     game: Game,
     market: trade::Exchange,
     receipt: usize,
     partner: usize,
     welcome: bool,
+    tutorial: tutorial::Tutorial,
     highlight: Option<(usize, usize, f64)>,
     id: usize,
     host: Option<Host>,
@@ -169,6 +172,7 @@ impl App {
             receipt: 0,
             partner: 2,
             welcome: true,
+            tutorial: tutorial::Tutorial::load(),
             highlight: None,
             id: 1,
             host: None,
@@ -419,6 +423,7 @@ impl App {
         match connection {
             Ok(h) => {
                 self.host = Some(h);
+                self.tutorial.multiplayer();
                 self.welcome = false;
                 self.paused = true;
             }
@@ -444,6 +449,7 @@ impl App {
         match connection {
             Ok(c) => {
                 self.client = Some(c);
+                self.tutorial.multiplayer();
                 self.welcome = false;
                 self.paused = true;
                 self.panel = 4;
@@ -458,7 +464,10 @@ impl App {
     }
     fn toggle(&mut self) {
         if self.client.is_none() {
-            self.paused = !self.paused
+            self.paused = !self.paused;
+            if !self.paused {
+                self.tutorial.record(Action::Play);
+            }
         } else {
             self.say("Only the host can pause")
         }
@@ -493,6 +502,12 @@ impl App {
             .market
             .command(&mut self.game, &self.human, self.id, key, a, b)
         {
+            match key {
+                "attack" if self.game.tiles[a] == 0 => self.tutorial.record(Action::Expand),
+                "attack" => self.tutorial.record(Action::Attack),
+                "build" | "fort" | "port" | "warship" => self.tutorial.record(Action::Construct),
+                _ => {}
+            }
             if let Some(f) = self.game.realms[self.id].fleets.get(fleets) {
                 let msg = format!(
                     "{} troops set sail • {} tiles to the beach",
@@ -943,6 +958,7 @@ impl App {
             self.focus.x = self.focus.x.clamp(0., W as f32);
             self.focus.z = self.focus.z.clamp(0., H as f32);
             if is_key_pressed(KeyCode::H) {
+                self.tutorial.record(Action::Navigate);
                 self.home()
             }
             if is_key_pressed(KeyCode::M) {
