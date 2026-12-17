@@ -1525,7 +1525,7 @@ impl<'a> Ui<'a> {
             .iter()
             .enumerate()
             {
-                let by = y + 119. + i as f32 * 54.;
+                let by = y + 108. + i as f32 * 48.;
                 if i == 4 {
                     use std::sync::atomic::Ordering::Relaxed;
                     let music = crate::audio::MUSIC.load(Relaxed);
@@ -1578,6 +1578,17 @@ impl<'a> Ui<'a> {
                         _ => a.quit = true,
                     }
                 }
+            }
+            if a.client.is_none() {
+                if self.button("Save campaign", x + 32., y + 396., 217., false) {
+                    a.save_campaign(false);
+                }
+                if a.host.is_none() && self.button("Load campaign", x + 257., y + 396., 217., false) {
+                    a.load_requested = true;
+                }
+            }
+            if get_time() < a.until {
+                self.center(&a.notice, x + 253., y + 464., 16., GOLD);
             }
         } else if a.panel == 4 {
             if a.host.is_some() || a.client.is_some() {
@@ -1841,26 +1852,22 @@ impl Ui<'_> {
             crate::settings::set_flag("eras", a.game.eras);
         }
         let first = !a.tutorial.finished();
+        if self.button("Resume", left + 136., y + 342., 129., false) {
+            a.load_requested = true;
+            return;
+        }
         let alternate = self.button(
-            if !first {
-                "Replay tutorial"
-            } else {
-                "Skip tutorial"
-            },
-            left + 206.,
+            if !first { "Tutorial" } else { "Skip tutorial" },
+            left + 272.,
             y + 342.,
-            195.,
+            129.,
             false,
         );
         if self.button(
-            if first {
-                "Guided campaign"
-            } else {
-                "Start campaign"
-            },
+            if first { "Guided start" } else { "New campaign" },
             left,
             y + 342.,
-            195.,
+            129.,
             true,
         ) || alternate
             || is_key_pressed(KeyCode::Enter)
@@ -1902,6 +1909,10 @@ impl Ui<'_> {
         }
         if get_time() < a.until {
             self.text(&a.notice, left, y + 498., 16., GOLD);
+            return;
+        }
+        if get_time() < a.until {
+            self.text(&a.notice, left, y + 498., 15., GOLD);
             return;
         }
         self.text(

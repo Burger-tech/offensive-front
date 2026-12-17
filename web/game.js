@@ -72,6 +72,25 @@
     front_random(ptr, len) {
       crypto.getRandomValues(new Uint8Array(wasm_memory.buffer, ptr, len));
     },
+    front_save(ptr, len) {
+      try {
+        const data = new Uint8Array(wasm_memory.buffer, ptr, len);
+        localStorage.setItem('front.campaign', new TextDecoder().decode(data));
+        return 1;
+      } catch { return 0; }
+    },
+    front_load(ptr, capacity) {
+      try {
+        const data = localStorage.getItem('front.campaign');
+        if (data === null) return 0;
+        const bytes = new TextEncoder().encode(data);
+        // Rust queries the size first. Another tab can replace the save in between.
+        if (capacity && capacity === bytes.length) {
+          new Uint8Array(wasm_memory.buffer, ptr, capacity).set(bytes);
+        }
+        return bytes.length;
+      } catch { return -1; }
+    },
     front_tutorial(value) {
       try {
         if (value >= 0) localStorage.setItem('front.tutorial', value);

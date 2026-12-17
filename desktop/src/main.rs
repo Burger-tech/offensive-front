@@ -43,6 +43,7 @@ fn conf() -> macroquad::conf::Conf {
 mod audio;
 mod net;
 mod replay;
+mod save;
 mod settings;
 mod trade;
 mod tutorial;
@@ -66,6 +67,7 @@ struct App {
     partner: usize,
     welcome: bool,
     tutorial: tutorial::Tutorial,
+    load_requested: bool,
     highlight: Option<(usize, usize, f64)>,
     id: usize,
     host: Option<Host>,
@@ -181,6 +183,9 @@ impl App {
             game.difficulty = level;
         }
         game.eras = settings::flag("eras", game.eras);
+        Self::with_game(game)
+    }
+    fn with_game(game: Game) -> Self {
         let mut human = vec![false; N + 1];
         human[1] = true;
         let mini = Texture2D::from_rgba8(240, 150, &mini(&game));
@@ -202,6 +207,7 @@ impl App {
             partner: 2,
             welcome: true,
             tutorial: tutorial::Tutorial::load(),
+            load_requested: false,
             highlight: None,
             id: 1,
             host: None,
@@ -1637,6 +1643,9 @@ async fn main() {
             settings::set_flag("fps", show_fps);
         }
 
+        if a.load_requested {
+            a = a.load_campaign();
+        }
         if a.ground.0.is_empty() {
             a.ground = world.heights.clone();
             a.game.resync = true;
@@ -1655,11 +1664,15 @@ async fn main() {
             && a.game.winner == 0
             && (a.panel < 3 || a.panel == 8 || a.host.is_some())
         {
+            let before = a.game.steps / save::INTERVAL;
             elapsed += dt * a.speed as f32;
             let tick = 1. / TICKS_PER_SEC as f32;
             while elapsed >= tick && a.game.winner == 0 && !a.paused {
                 elapsed -= tick;
                 a.advance()
+            }
+            if a.game.steps / save::INTERVAL != before && a.game.winner == 0 {
+                a.save_campaign(true);
             }
             a.lerp = elapsed / tick;
         } else {

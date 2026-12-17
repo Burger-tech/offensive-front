@@ -160,6 +160,12 @@ Select **Watch replay** on the welcome screen. Pick a saved match (newest first)
 
 Use **Space** to pause or resume and **Tab** to cycle 1×, 3×, 6× and 16×. Drag or use WASD, scroll, Q/E and T/G to follow any realm. Orders are disabled. Playback stops at the end or if a periodic realm checksum disagrees. Choose **Exit replay** to return to the welcome screen.
 
+## Campaign saves
+
+Solo play autosaves every three minutes of campaign time. **Escape → Save campaign** writes the same checkpoint immediately. **Resume campaign** on the welcome screen and **Escape → Load campaign** in solo play restore it paused. Press **Space** to continue. Hosts may save manually; guests cannot. Loading restores the host’s realm in solo play, with other seats controlled by bots. Open a new room to host again.
+
+Desktop saves use `campaign.sav` beside `settings.txt` in `%APPDATA%\OffensiveFront` on Windows or `$XDG_CONFIG_HOME/offensive-front` (default `~/.config/offensive-front`) on Linux. The browser uses the current site's local storage, not a cloud account. Clearing site data deletes the checkpoint. If storage is blocked or full, the game reports a save failure.
+
 ## Source build
 
 Run cargo build --release from desktop. The renderer uses Macroquad and the simulation is shared with the Rust project in the parent directory. No web build, Node runtime or external assets are required. Run cargo test --release for simulation and network tests.
