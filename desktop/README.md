@@ -1,4 +1,4 @@
-# Offensive Front 3D 1.9.0
+# Offensive Front 3D 1.10.0
 
 Run OffensiveFront.exe on Windows 10/11 x64 or ./offensive-front on x86-64 Linux. The Linux build needs glibc 2.34 or newer, X11 or XWayland, and OpenGL. Unpack the archive before launching.
 
@@ -150,7 +150,7 @@ The panel shows the partner’s opinion of you (−100 to +100) and treaty timer
 
 ## Play together
 
-**Online cross-play:** Choose Online & LAN multiplayer → Host online room. Share the 12-digit code or click Copy invite. Friends on desktop can type the code or paste the invitation with Ctrl+V, then select Join match. Browser players can open the invite or enter the code at https://game.bergsmaservers.win/. Either platform can host. Use version 1.9.0 on desktop for cross-play.
+**Online cross-play:** Choose Online & LAN multiplayer → Host online room. Share the 12-digit code or click Copy invite. Friends on desktop can type the code or paste the invitation with Ctrl+V, then select Join match. Browser players can open the invite or enter the code at https://game.bergsmaservers.win/. Either platform can host. Use version 1.10.0 on desktop for cross-play.
 
 Only play with trusted friends. PeerJS Cloud handles signaling and WebRTC establishes encrypted game connections. Third-party network traversal services can be involved, peers may learn network addresses, and anyone with the code can join. Restrictive networks may block connections. Keep the host active. No port forwarding is required for online rooms.
 
