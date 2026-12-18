@@ -5,6 +5,8 @@ uniform sampler2D Texture;
 uniform vec3 sun;
 uniform float twilight;
 uniform float clock;
+uniform vec3 eye;
+// ATMOSPHERE
 float hash(vec2 s){
  vec3 q=fract(s.xyx*vec3(.1031,.103,.0973));
  q+=dot(q,q.yzx+33.33);
@@ -23,7 +25,8 @@ void main(){
  vec3 d=normalize(surface);
  float az=.5+atan(d.z,d.x)*.15915494;
  vec2 st=vec2(fract(az+clock*.00018),1.-asin(clamp(d.y,0.,1.))*.63661977);
- vec3 sky=texture2D(Texture,st).rgb;
+ vec3 skyTexture=texture2D(Texture,st).rgb;
+ vec3 sky=skyTexture;
  float dusk=1.-smoothstep(.21,.76,sun.y);
  float facing=clamp(dot(d,sun),0.,1.);
  vec3 horizon=mix(vec3(.59,.71,.81),vec3(1.,.57,.3),dusk*.58+.42*pow(facing,6.));
@@ -31,15 +34,14 @@ void main(){
  sky=mix(horizon,sky,smoothstep(.0,.27,d.y));
  sky+=vec3(1.,.78,.49)*(.28*pow(facing,28.)+.47*pow(facing,330.)+smoothstep(.99991,.99996,facing));
  if(twilight>.5){
-  vec3 afterglow=mix(vec3(.76,.39,.36),vec3(.08,.14,.31),smoothstep(0.,.29,d.y));
-  vec3 night=mix(afterglow,vec3(.016,.038,.109),smoothstep(.18,.79,d.y));
-  night*=.68+.48*texture2D(Texture,st).r;
+  vec3 night=nightSky(d,skyTexture.r);
   vec2 cell=st*vec2(2800.,700.);
   night+=smoothstep(.993,1.,hash(floor(cell)))*(1.-smoothstep(.01,.44,length(fract(cell)-.5)))*smoothstep(.14,.45,d.y);
-  float moon=max(dot(d,normalize(vec3(-.39,.175,-1.))),0.);
+  float moon=facing;
   sky=night+vec3(.76,.86,1.)*(smoothstep(.99979,.99983,moon)+.15*pow(moon,600.));
   horizon=vec3(.27,.30,.43);
  }
+ sky=cloudLayer(sky,eye,d);
  if(d.y<.21){
   float farPeak=.022+.18*ridge(az,2.);
   float midPeak=.003+.119*ridge(az,11.);

@@ -20,6 +20,8 @@ mod rays;
 mod scenery;
 #[path = "village_art.rs"]
 mod village_art;
+#[path = "warship_art.rs"]
+mod warship_art;
 pub const NAMES: [&str; 15] = [
     "Wilds", "Aurelia", "Veyra", "Eldwyn", "Solara", "Dravik", "Kaelor", "Rimehold", "Orinth",
     "Sable", "Briar", "Thorne", "Caelum", "Ember", "Aster",
@@ -128,6 +130,20 @@ fn elevation(x: f32, z: f32, d: f32) -> f32 {
             + (noise(x, z, 32.) * 5. + noise(x, z, 10.) * 2. + peak)
                 * ((flat.sqrt() - 38.) / 17.).clamp(0., 1.))
 }
+// Sample the same long swells as map.frag. A rigid tilt keeps sails, yards
+// and cannons on their mountings; the foam remains level at the waterline.
+fn ship_pose(x: f32, z: f32, time: f32) -> (Vec3, Quat) {
+    let p = vec2(x, z);
+    let a = vec2(0.084, 0.063);
+    let b = vec2(-0.1178, 0.1482);
+    let (ha, da) = (p.dot(a) + time * 1.25).sin_cos();
+    let (hb, db) = (p.dot(b) + time * 1.7).sin_cos();
+    let height = 0.45 + 0.19 * ha + 0.12 * hb;
+    let slope = a * (0.38 * da) + b * (0.23 * db);
+    let normal = vec3(-slope.x, 1., -slope.y).normalize();
+    (vec3(x, height, z), Quat::from_rotation_arc(Vec3::Y, normal))
+}
+
 struct Batch(Vec<Mesh>);
 impl Batch {
     fn tri(&mut self, a: Vec3, b: Vec3, c: Vec3, col: Color) {
@@ -154,12 +170,53 @@ impl Batch {
         self.tri(a, b, c, col);
         self.tri(a, c, d, col)
     }
+    // Keep canvas seams anchored to the moving ship, not world coordinates.
+    fn canvas_since(&mut self, mark: (usize, usize), mast: Vec3, axis: Vec3) {
+        for (k, mesh) in self.0.iter_mut().enumerate().skip(mark.0) {
+            let from = if k == mark.0 { mark.1 } else { 0 };
+            for v in &mut mesh.vertices[from..] {
+                let d = v.position - mast;
+                v.uv = vec2(d.dot(axis), d.y);
+                v.normal.w = -4.;
+            }
+        }
+    }
+    // A waterline decal in hull coordinates. Keep foam out of the ray atlas:
+    // it should neither cast a shadow nor occlude a reflection.
+    fn wake(&mut self, center: Vec3, forward: Vec3, scale: f32) {
+        let side = vec3(-forward.z, 0., forward.x);
+        let at = |x: f32, z: f32| vec3(center.x, 0.08, center.z) + (side * x + forward * z) * scale;
+        let mark = self.mark();
+        self.quad(
+            at(-2., 8.),
+            at(2., 8.),
+            at(15., -28.),
+            at(-15., -28.),
+            WHITE,
+        );
+        for (k, mesh) in self.0.iter_mut().enumerate().skip(mark.0) {
+            let start = if k == mark.0 { mark.1 } else { 0 };
+            for v in &mut mesh.vertices[start..] {
+                let delta = (v.position - center) / scale;
+                v.uv = vec2(delta.dot(side), 8. - delta.dot(forward));
+                v.normal.w = -3.;
+            }
+        }
+    }
     /// Where the next triangle will go, so a model built after it can be rescaled.
     fn mark(&self) -> (usize, usize) {
         (
             self.0.len().saturating_sub(1),
             self.0.last().map_or(0, |m| m.vertices.len()),
         )
+    }
+    fn rotate_since(&mut self, start: (usize, usize), p: Vec3, rotation: Quat) {
+        for (k, m) in self.0.iter_mut().enumerate().skip(start.0) {
+            for v in &mut m.vertices[if k == start.0 { start.1 } else { 0 }..] {
+                v.position = p + rotation * (v.position - p);
+                v.normal = (rotation * v.normal.truncate()).extend(v.normal.w);
+            }
+        }
     }
     fn scale_since(&mut self, mark: (usize, usize), pivot: Vec3, s: f32) {
         for (k, m) in self.0.iter_mut().enumerate().skip(mark.0) {
@@ -287,6 +344,7 @@ pub struct World {
     _shadow_tex: Texture2D,
     props: Material,
     districts: Batch,
+    meadow: Option<(IVec2, Batch)>,
     close_districts: u16,
     low_detail: bool,
     counts: Vec<[i64; 4]>,
@@ -563,13 +621,16 @@ impl World {
         };
         let scans = photo_texture(include_bytes!("../assets/materials.jpg"));
         let panorama = photo_texture(include_bytes!("../assets/sky.jpg"));
+        let atmosphere = include_str!("atmosphere.glsl");
+        let sky_fragment = include_str!("sky.frag").replace("// ATMOSPHERE", atmosphere);
         let sky = load_material(
             ShaderSource::Glsl {
                 vertex: include_str!("map.vert"),
-                fragment: include_str!("sky.frag"),
+                fragment: &sky_fragment,
             },
             MaterialParams {
                 uniforms: vec![
+                    UniformDesc::new("eye", UniformType::Float3),
                     UniformDesc::new("twilight", UniformType::Float1),
                     UniformDesc::new("sun", UniformType::Float3),
                     UniformDesc::new("clock", UniformType::Float1),
@@ -589,9 +650,10 @@ impl World {
         #[cfg(not(target_arch = "wasm32"))]
         let tracing = include_str!("rays.glsl");
         #[cfg(target_arch="wasm32")]
-        let tracing="float contact(vec3 p){return 1.;} float sunlight(vec3 p,vec3 s){return 1.;} vec3 reflectedScene(vec3 p,vec3 r,vec3 sky){return sky;}";
+        let tracing="vec3 indirect(vec3 p,vec3 n){return vec3(1.);} float sunlight(vec3 p,vec3 s){return 1.;}";
         let shader = |source: &str| {
             source
+                .replace("// ATMOSPHERE", atmosphere)
                 .replace("// RAY_FUNCTIONS", tracing)
                 .replace("// LIGHTING", include_str!("lighting.glsl"))
         };
@@ -622,6 +684,8 @@ impl World {
                     #[cfg(not(target_arch = "wasm32"))]
                     "Scene".into(),
                     #[cfg(not(target_arch = "wasm32"))]
+                    "Horizon".into(),
+                    #[cfg(not(target_arch = "wasm32"))]
                     "Environment".into(),
                     "Shadows".to_string(),
                     "Heat".to_string(),
@@ -635,6 +699,7 @@ impl World {
                     UniformDesc::new("rayOrigin", UniformType::Float2),
                     UniformDesc::new("origin", UniformType::Float2),
                     UniformDesc::new("keep", UniformType::Float2),
+                    UniformDesc::new("beacon", UniformType::Float4),
                     UniformDesc::new("photo", UniformType::Float1),
                     UniformDesc::new("grid", UniformType::Float1),
                     UniformDesc::new("strongBorders", UniformType::Float1),
@@ -666,11 +731,14 @@ impl World {
                     "Scans".into(),
                     #[cfg(not(target_arch = "wasm32"))]
                     "Scene".into(),
+                    #[cfg(not(target_arch = "wasm32"))]
+                    "Horizon".into(),
                 ],
                 uniforms: vec![
                     #[cfg(not(target_arch = "wasm32"))]
                     UniformDesc::new("rayOrigin", UniformType::Float2),
                     UniformDesc::new("fast", UniformType::Float1),
+                    UniformDesc::new("grassFocus", UniformType::Float3),
                     UniformDesc::new("eye", UniformType::Float3),
                     UniformDesc::new("twilight", UniformType::Float1),
                     UniformDesc::new("sun", UniformType::Float3),
@@ -708,6 +776,7 @@ impl World {
             _shadow_tex: shadow_map,
             props,
             districts: Batch(vec![]),
+            meadow: None,
             close_districts: 0,
             low_detail: false,
             counts: vec![],
@@ -811,8 +880,9 @@ impl World {
                     for n in 0..count.clamp(0, 128) as usize {
                         let mut pos = building_pos(id, kind, n);
                         pos.y = self.heights[tile(pos)];
+                        let detailed = close & (1 << id) != 0;
                         self.districts
-                            .building(pos, kind, team(id), close & (1 << id) != 0);
+                            .building(pos, kind, team(id), detailed, &mut self.sources);
                     }
                 }
             }
@@ -866,6 +936,7 @@ impl World {
         };
         if changed || reset || self.origin != Some((x, z)) || !roads().eq(self.roads.iter()) {
             self.origin = Some((x, z));
+            self.meadow = None;
             self.roads = roads().cloned().collect();
             for (row, buf) in self
                 .local
@@ -925,6 +996,12 @@ impl World {
                 }
             }
             dirty.upload(&self.detail, &self.local);
+        }
+        if !self.fast && distance < 155. {
+            let center = (focus.xz() / 32.).round().as_ivec2() * 32;
+            if self.meadow.as_ref().is_none_or(|(at, _)| *at != center) {
+                self.meadow = Some((center, hamlet::meadow(self, center)));
+            }
         }
         // Only cells still glowing need to cool. Upload their final zero too.
         let mut dirty = Dirty::new(HW, HH);
@@ -1016,7 +1093,8 @@ impl World {
             1 => (-1.12, 0.24),
             2 => (0.85, 1.82),
             3 => (2.76, 0.12),
-            4 => (-2.77, 0.235),
+            // At blue hour the moon drives both the shadows and the sky disc.
+            4 => return vec3(-0.39, 0.175, -1.).normalize(),
             _ => {
                 let a = t * 0.012 - 1.35;
                 (a, 0.63 + 0.39 * a.cos())
@@ -1042,6 +1120,7 @@ impl World {
         }
         self.sky
             .set_uniform("twilight", (self.lighting == 4) as u8 as f32);
+        self.sky.set_uniform("eye", camera.position);
         self.sky.set_uniform("sun", self.sun(t));
         self.sky.set_uniform("clock", t);
         gl_use_material(&self.sky);
@@ -1066,6 +1145,14 @@ impl World {
         };
         let extra = lerp * SAIL;
         let mut ships = Batch(vec![]);
+        self.ambience.begin();
+        for &hub in &self.sources.mills {
+            if visible(hub, 5.) {
+                let offset = hash(hub.x as i32, hub.z as i32) * std::f32::consts::TAU;
+                let phase = offset + t * 0.84 + 0.15 * (t * 0.83 + offset).sin();
+                village_art::rotor(&mut ships, hub, phase, !self.fast);
+            }
+        }
         // Use the live port list so newly built piers always have clear approaches.
         let shore_range = if self.fast { 230. } else { 550. };
         if eye.distance(focus) < shore_range {
@@ -1212,6 +1299,10 @@ impl World {
             }
         }
 
+        let mut wakes = Batch(vec![]);
+        let tracing = self.trace && !self.fast && eye.distance(focus) < 680.;
+        let sun = self.sun(t);
+        let fallback_shadow = |q: Vec3| !tracing && eye.distance_squared(q) < 550. * 550.;
         // Troop transports: a dark hull, a sail in the realm's colors and a white wake.
         for (id, r) in g.realms.iter().enumerate().skip(1) {
             for f in &r.fleets {
@@ -1222,15 +1313,15 @@ impl World {
                 let fwd = vec3(dx, 0., dz).normalize_or(Vec3::X);
                 let side = vec3(-fwd.z, 0., fwd.x);
                 let s = 0.85 + (f.troops.max(1) as f32).log10() * 0.13;
-                let q = vec3(x, 0.55 + 0.25 * (t * 2.3 + x * 0.1).sin(), z);
-                let roll = side * (0.18 * (t * 1.7 + z * 0.1).sin()) + Vec3::Y;
+                let (q, tilt) = ship_pose(x, z, t);
+                let hull = ships.mark();
                 let bow = q + fwd * 7.5 * s + Vec3::Y * 0.6 * s;
                 let (sl, sr) = (
                     q - fwd * 5. * s - side * 2.6 * s,
                     q - fwd * 5. * s + side * 2.6 * s,
                 );
                 let (ml, mr) = (q + fwd * s - side * 2.9 * s, q + fwd * s + side * 2.9 * s);
-                let up = roll * 1.7 * s;
+                let up = Vec3::Y * 1.7 * s;
                 let keel = q - Vec3::Y * 0.4;
                 let wood = rgb(0x5a3426);
                 for (a, b) in [(sl, ml), (ml, bow), (bow, mr), (mr, sr), (sr, sl)] {
@@ -1247,12 +1338,12 @@ impl World {
                 let belly = fwd * 1.4 * s;
                 for (lo, hi, w) in [(3.5, 12.5, 4.4), (12.5, 14.5, 2.2)] {
                     let (a, b) = (
-                        mast + roll * lo * s - side * w * s,
-                        mast + roll * lo * s + side * w * s,
+                        mast + Vec3::Y * lo * s - side * w * s,
+                        mast + Vec3::Y * lo * s + side * w * s,
                     );
                     let (c, d) = (
-                        mast + roll * hi * s + side * w * 0.8 * s,
-                        mast + roll * hi * s - side * w * 0.8 * s,
+                        mast + Vec3::Y * hi * s + side * w * 0.8 * s,
+                        mast + Vec3::Y * hi * s - side * w * 0.8 * s,
                     );
                     let mid = (a + b + c + d) * 0.25 + belly;
                     ships.tri(a, b, mid, shade(colors, 0.85));
@@ -1260,7 +1351,7 @@ impl World {
                     ships.tri(c, d, mid, shade(colors, 1.15));
                     ships.tri(d, a, mid, shade(colors, 0.9));
                 }
-                let top = mast + roll * 14.5 * s;
+                let top = mast + Vec3::Y * 14.5 * s;
                 let wave = (t * 6. + x).sin() * 0.8;
                 ships.tri(
                     top,
@@ -1268,31 +1359,20 @@ impl World {
                     top - Vec3::Y * 1.4 * s,
                     colors,
                 );
-                // Wake fans out behind the stern.
-                let stern = q - fwd * 5. * s + Vec3::Y * 0.1;
-                let foam = Color::new(0.72, 0.9, 0.95, 1.);
-                for k in [-1., 1.] {
-                    for (a, b, w) in [(0., 6., 0.9), (7., 12., 0.6), (13., 17., 0.35)] {
-                        let len = (t * 3. + a).rem_euclid(1.) * 0.4 + 0.8;
-                        ships.tri(
-                            stern - fwd * a * s + side * k * (1.6 + a * 0.4) * s,
-                            stern - fwd * b * len * s + side * k * (1.6 + b * 0.4 + w) * s,
-                            stern - fwd * b * len * s + side * k * (1.6 + b * 0.4) * s,
-                            foam,
-                        );
-                    }
+                ships.rotate_since(hull, q, tilt);
+                if fallback_shadow(q) {
+                    self.ambience.hull_shadow(q, fwd, s, sun);
                 }
-                ships.tri(
-                    bow - Vec3::Y * 0.5,
-                    bow - fwd * 3. * s + side * 3.5 * s - Vec3::Y * 0.5,
-                    bow - fwd * 3. * s - side * 3.5 * s - Vec3::Y * 0.5,
-                    foam,
-                );
+                if eye.distance(q) < 750. {
+                    wakes.wake(q, fwd, s);
+                }
             }
         }
         let near = |x: f32, z: f32| {
             vec2(x - eye.x, z - eye.z).length() < 1900. && visible(vec3(x, 0., z), 90.)
         };
+        let mut beacon = Vec4::ZERO;
+        let mut nearest = 240. * 240.;
         // Ports: a pier into the sea, a warehouse, a crane and a lighthouse in the owner's colors.
         for (id, r) in g.realms.iter().enumerate().skip(1) {
             for &p in &r.ports {
@@ -1345,43 +1425,85 @@ impl World {
                         );
                     }
                 }
-                ships.house(base - fwd * 4. + side * 3., 2.6, 2.4, shade(team(id), 0.9));
-                ships.house(base - fwd * 4. - side * 2.5, 2.1, 1.8, rgb(0xa85a3c));
+                let close = !self.fast && eye.distance_squared(base) < 320. * 320.;
+                let cottages = ships.mark();
+                village_art::cottage(
+                    &mut ships,
+                    base + vec3(3., -0.35, -4.),
+                    1.95,
+                    2.24,
+                    3.2,
+                    team(id),
+                    close,
+                );
+                village_art::cottage(
+                    &mut ships,
+                    base + vec3(-2.5, -0.35, -4.),
+                    1.7,
+                    1.94,
+                    2.95,
+                    rgb(0xb25538),
+                    close,
+                );
+                ships.rotate_since(cottages, base, Quat::from_rotation_y(fwd.x.atan2(fwd.z)));
+                if close {
+                    hamlet::lantern(&mut ships, deck(6.) - side * 1.28);
+                    hamlet::barrel(&mut ships, deck(8.) + side * 0.73);
+                    hamlet::barrel(&mut ships, deck(9.) + side * 0.67);
+                    for i in 0..23 {
+                        let p = deck(i as f32 * 0.62) + Vec3::Y * 0.025;
+                        hamlet::beam(
+                            &mut ships,
+                            p - side * 1.6,
+                            p + side * 1.6,
+                            0.023,
+                            rgb(0x472718),
+                        );
+                    }
+                }
                 // Crane at the pier head.
                 let foot = deck(11.) + side * 1.2;
                 ships.tower(foot, 0.35, 0.3, 7., 4, rgb(0x5a3a26));
                 let tip = foot + Vec3::Y * 7. + fwd * 4.;
-                ships.quad(
-                    foot + Vec3::Y * 6.6,
-                    foot + Vec3::Y * 7.,
-                    tip + Vec3::Y * 0.4,
-                    tip,
-                    rgb(0x5a3a26),
-                );
-                ships.quad(
-                    tip,
-                    tip + side * 0.12,
-                    tip + side * 0.12 - Vec3::Y * 3.,
-                    tip - Vec3::Y * 3.,
-                    rgb(0x2b2b2b),
-                );
+                hamlet::beam(&mut ships, foot + Vec3::Y * 7., tip, 0.21, rgb(0x654329));
+                if close {
+                    hamlet::beam(
+                        &mut ships,
+                        foot + Vec3::Y * 4.2,
+                        tip - fwd * 1.25,
+                        0.13,
+                        rgb(0x592e17),
+                    );
+                    let hook = tip - Vec3::Y * (3.1 + 0.84 * (t * 0.87).sin())
+                        + side * 0.31 * (t * 1.73).sin();
+                    hamlet::beam(&mut ships, tip, hook, 0.041, rgb(0x292222));
+                    ships.tower(hook - Vec3::Y * 0.45, 0.17, 0.13, 0.45, 6, rgb(0x343536));
+                }
                 // Lighthouse with a beacon that turns.
                 let lh = base + fwd * 1.5 - side * 5.5;
                 ships.tower(lh, 1.5, 1.1, 10., 8, rgb(0xf2ece0));
                 ships.tower(lh + Vec3::Y * 3.5, 1.38, 1.32, 1.6, 8, team(id));
-                ships.tower(lh + Vec3::Y * 10., 1.25, 1.25, 1.6, 6, rgb(0xffe6a0));
+                ships.tower(lh + Vec3::Y * 10., 1.25, 1.25, 1.6, 6, luminous(0xffe6a0));
                 ships.tower(lh + Vec3::Y * 11.6, 1.5, 0., 1.6, 6, shade(team(id), 0.8));
-                let beam = (t * 1.4).sin() * fwd + (t * 1.4).cos() * side;
-                let lamp = lh + Vec3::Y * 10.8;
-                ships.tri(
-                    lamp,
-                    lamp + beam * 9. + Vec3::Y * 1.2,
-                    lamp + beam * 9. - Vec3::Y * 0.6,
-                    Color::new(1., 0.95, 0.7, 1.),
-                );
-                ships.scale_since(mark, vec3(c.x, 0.9, c.z), 1.4);
+                if close {
+                    coast_art::gallery(&mut ships, lh);
+                }
+                let pivot = vec3(c.x, 0.9, c.z);
+                ships.scale_since(mark, pivot, 1.4);
+                let lamp = pivot + (lh + Vec3::Y * 10.8 - pivot) * 1.4;
+                if eye.distance_squared(lamp) < 640. * 640. {
+                    let angle = t * 1.08 + hash(p as i32, 73) * std::f32::consts::TAU;
+                    let beam = angle.sin() * fwd + angle.cos() * side;
+                    self.ambience.beacon(lamp, beam);
+                    let distance = lamp.distance_squared(focus);
+                    if distance < nearest {
+                        nearest = distance;
+                        beacon = lamp.extend(beam.x.atan2(beam.z));
+                    }
+                }
             }
         }
+        self.material.set_uniform("beacon", beacon);
         // Merchants: small cogs with cream sails striped in the owner's colors; wagons overland.
         for (id, r) in g.realms.iter().enumerate().skip(1) {
             let colors = team(id);
@@ -1403,10 +1525,17 @@ impl World {
                         vec3(x, self.heights[tile(vec3(x, 0., z))].max(0.3), z)
                     };
                     if rt.sea {
-                        let q = vec3(x, 0.5 + 0.2 * (t * 2.1 + x * 0.1).sin(), z);
+                        let (q, tilt) = ship_pose(x, z, t);
                         let close = eye.distance_squared(q)
                             < if self.fast { 150. * 150. } else { 360. * 360. };
+                        if eye.distance(q) < 750. {
+                            wakes.wake(q, fwd, 0.91);
+                        }
                         merchant_art::cog(&mut ships, q, fwd, side, colors, t, close);
+                        ships.rotate_since(mark, q, tilt);
+                        if fallback_shadow(q) {
+                            self.ambience.hull_shadow(q, fwd, 0.91, sun);
+                        }
                     } else {
                         let q = vec3(x, self.heights[tile(vec3(x, 0., z))].max(0.3), z);
                         let bob = (t * 7. + x).sin().abs() * 0.15;
@@ -1467,164 +1596,33 @@ impl World {
                 }
                 let fwd = vec3(dx, 0., dz).normalize_or(Vec3::X);
                 let side = vec3(-fwd.z, 0., fwd.x);
-                let s = 1.5;
-                let q = vec3(x, 0.5 + 0.22 * (t * 1.9 + x * 0.1).sin(), z);
-                let roll = side * (0.12 * (t * 1.5 + z * 0.1).sin()) + Vec3::Y;
-                let up = roll * 2.1 * s;
-                let bow = q + fwd * 8. * s + Vec3::Y * 0.8 * s;
-                let (sl, sr) = (
-                    q - fwd * 6. * s - side * 2.5 * s,
-                    q - fwd * 6. * s + side * 2.5 * s,
+                let s = warship_art::SCALE;
+                let (q, tilt) = ship_pose(x, z, t);
+                if w.at < w.length && eye.distance(q) < 750. {
+                    wakes.wake(q, fwd, s);
+                }
+                let hull = ships.mark();
+                warship_art::draw(
+                    &mut ships,
+                    q,
+                    fwd,
+                    colors,
+                    t,
+                    !self.fast && eye.distance_squared(q) < 330. * 330.,
                 );
-                let (ml, mr) = (
-                    q + fwd * 1.5 * s - side * 2.8 * s,
-                    q + fwd * 1.5 * s + side * 2.8 * s,
-                );
-                let keel = q - Vec3::Y * 0.5;
-                let hull = rgb(0x3f2a20);
-                for (a, b) in [(sl, ml), (ml, bow), (bow, mr), (mr, sr), (sr, sl)] {
-                    ships.quad(a, b, b + up, a + up, hull);
-                    ships.quad(
-                        a + up * 0.78,
-                        b + up * 0.78,
-                        b + up * 0.9,
-                        a + up * 0.9,
-                        shade(colors, 0.75),
-                    );
-                    ships.tri(a, b, keel, rgb(0x2a1a13));
+                ships.rotate_since(hull, q, tilt);
+                if fallback_shadow(q) {
+                    self.ambience.hull_shadow(q, fwd, s, sun);
                 }
-                for (a, b) in [(sl, ml), (mr, sr)] {
-                    for k in 1..5 {
-                        let p = a.lerp(b, k as f32 / 5.) + up * 0.5;
-                        let out = (p - q).normalize_or_zero() * 0.05;
-                        ships.quad(
-                            p - fwd * 0.4 + out,
-                            p + fwd * 0.4 + out,
-                            p + fwd * 0.4 + up * 0.15 + out,
-                            p - fwd * 0.4 + up * 0.15 + out,
-                            rgb(0x0d0a08),
-                        );
-                    }
-                }
-                let deck = rgb(0x9c7048);
-                ships.tri(sl + up, ml + up, mr + up, deck);
-                ships.tri(sl + up, mr + up, sr + up, deck);
-                ships.tri(ml + up, bow + up, mr + up, deck);
-                for (k, (off, tall)) in [(2.4, 15.), (-3., 12.5)].iter().enumerate() {
-                    let mast = q + fwd * *off * s + up;
-                    ships.tower(mast, 0.3 * s, 0.22 * s, *tall * s, 5, rgb(0x2f1d15));
-                    for (lo, hi, wd) in [(2.5, 7.5, 4.2), (8., 12., 3.4)] {
-                        if hi > *tall - 1.5 {
-                            continue;
-                        }
-                        let (a, b) = (
-                            mast + roll * lo * s - side * wd * s,
-                            mast + roll * lo * s + side * wd * s,
-                        );
-                        let (c, e) = (
-                            mast + roll * hi * s + side * wd * 0.85 * s,
-                            mast + roll * hi * s - side * wd * 0.85 * s,
-                        );
-                        let mid = (a + b + c + e) * 0.25 + fwd * 1.1 * s;
-                        let sail = if k == 0 { colors } else { shade(colors, 0.92) };
-                        ships.tri(a, b, mid, shade(sail, 0.85));
-                        ships.tri(b, c, mid, shade(sail, 1.08));
-                        ships.tri(c, e, mid, shade(sail, 1.12));
-                        ships.tri(e, a, mid, shade(sail, 0.9));
-                    }
-                    let top = mast + roll * *tall * s;
-                    let wave = (t * 6. + x + k as f32).sin() * 0.8;
-                    ships.tri(
-                        top,
-                        top - fwd * 5. * s + side * wave,
-                        top - Vec3::Y * 1.2 * s,
-                        rgb(0xf6efdc),
-                    );
-                }
-                // Smoke from a damaged ship.
-                if w.hp < WARSHIP_HP / 2 {
-                    for k in 0..3 {
-                        let ph = (t * 0.7 + k as f32 / 3.).fract();
-                        let p = q + up + Vec3::Y * (2. + ph * 14.) + side * (ph * 3.)
-                            - fwd * (k as f32);
-                        let r = 1. + ph * 2.5;
-                        ships.tri(
-                            p - side * r,
-                            p + side * r,
-                            p + Vec3::Y * r * 1.4,
-                            Color::new(0.25, 0.24, 0.24, 1.),
-                        );
-                    }
-                }
-                if let Some(aim) = w.aim {
-                    let tgt = coord(aim);
-                    let towards = (tgt - q).normalize_or_zero();
-                    let k = if towards.dot(side) >= 0. { 1. } else { -1. };
-                    let phase = (t * 1.25 + w.built as f32 * 0.37).fract();
-                    if phase < 0.22 {
-                        for n in 0..4 {
-                            let gun = q
-                                + fwd * (n as f32 * 2.6 - 4.) * s
-                                + side * k * 2.9 * s
-                                + up * 0.55;
-                            let f = 1.
-                                + 2.5 * (1. - phase / 0.22)
-                                + (n as f32 * 1.7 + t * 30.).sin().abs();
-                            ships.tri(
-                                gun,
-                                gun + side * k * f * 1.6 + Vec3::Y * f * 0.5,
-                                gun + side * k * f * 1.6 - Vec3::Y * f * 0.4,
-                                Color::new(1., 0.78, 0.3, 1.),
-                            );
-                            ships.tri(
-                                gun + side * k * 0.5,
-                                gun + side * k * f + Vec3::Y * f * 0.3,
-                                gun + side * k * f + fwd * f * 0.4,
-                                Color::new(1., 0.97, 0.75, 1.),
-                            );
-                        }
-                    }
-                    if phase < 0.7 {
-                        for n in 0..4 {
-                            let gun = q
-                                + fwd * (n as f32 * 2.6 - 4.) * s
-                                + side * k * (3.5 + phase * 7.) * s
-                                + up * 0.6
-                                + Vec3::Y * phase * 3.;
-                            let r = 1.2 + phase * 3.;
-                            ships.tri(
-                                gun - fwd * r,
-                                gun + fwd * r,
-                                gun + Vec3::Y * r,
-                                Color::new(0.82, 0.82, 0.8, 1.),
-                            );
-                        }
-                    }
-                    if (0.3..0.62).contains(&phase) {
-                        let ph = (phase - 0.3) / 0.32;
-                        for n in 0..3 {
-                            let jitter = vec3(
-                                (n as f32 * 3.1 + w.built as f32).sin() * 5.,
-                                0.,
-                                (n as f32 * 1.7).cos() * 5.,
-                            );
-                            let p = vec3(tgt.x, 0.3, tgt.z) + jitter;
-                            let hgt = 7. * (1. - ph) * (ph * 3.).min(1.);
-                            let r = 0.8 + ph * 1.6;
-                            ships.tri(
-                                p - side * r,
-                                p + side * r,
-                                p + Vec3::Y * hgt,
-                                Color::new(0.92, 0.97, 1., 1.),
-                            );
-                            ships.tri(
-                                p - fwd * r,
-                                p + fwd * r,
-                                p + Vec3::Y * hgt * 0.8,
-                                Color::new(0.85, 0.94, 0.98, 1.),
-                            );
-                        }
-                    }
+                if (w.aim.is_some() || w.hp < WARSHIP_HP / 2) && eye.distance(q) < 1200. {
+                    self.ambience.battle(ambience::Broadside {
+                        deck: q + tilt * Vec3::Y * (1.15 * s),
+                        forward: tilt * fwd * s,
+                        side: tilt * side * s,
+                        target: w.aim.map(coord),
+                        damaged: w.hp < WARSHIP_HP / 2,
+                        seed: w.built as i32,
+                    });
                 }
             }
         }
@@ -1650,8 +1648,7 @@ impl World {
                     fwd,
                     side,
                     team(army.owner),
-                    t,
-                    k as f32 * 1.7,
+                    infantry::Pose::at(t, k as f32 * 1.7, army.enemy > 0 && row == 0),
                     detailed,
                 );
             }
@@ -1683,33 +1680,18 @@ impl World {
                         -fwd,
                         -side,
                         team(army.enemy),
-                        t,
-                        k as f32 * 2.3 + 1.,
+                        infantry::Pose::at(t, k as f32 * 2.3 + 1., true),
                         detailed,
                     );
                 }
-                // Steel flashing where the lines meet.
-                for k in 0..3 {
-                    let ph = (t * 2.3 + k as f32 * 0.41).fract();
-                    if ph < 0.25 {
-                        let p = ground(
-                            army.pos
-                                + fwd * 9.
-                                + side * ((k as f32 - 1.) * 7. + (t * 3. + k as f32).sin() * 3.),
-                        ) + Vec3::Y * 4.;
-                        let r = 1.8 * (1. - ph * 4.) + 0.6;
-                        ships.tri(
-                            p - side * r,
-                            p + side * r,
-                            p + Vec3::Y * r * 1.6,
-                            Color::new(1., 0.92, 0.6, 1.),
-                        );
-                        ships.tri(
-                            p - Vec3::Y * r,
-                            p + fwd * r,
-                            p - fwd * r,
-                            Color::new(1., 0.75, 0.3, 1.),
-                        );
+                // Start the sparks at full spear extension and let them fall
+                // away from the contact point instead of blinking triangles.
+                for k in 0..cols.min(line) {
+                    let phase = (t * 4.6 + k as f32 * 1.7).rem_euclid(std::f32::consts::TAU);
+                    if phase < 0.85 {
+                        let lateral = (k as f32 - (cols - 1) as f32 * 0.5) * 4.6 + 1.2;
+                        let point = ground(army.pos + fwd * 7.9 + side * lateral);
+                        self.ambience.clash(point + Vec3::Y * 4.1, phase / 0.85);
                     }
                 }
             }
@@ -1717,9 +1699,10 @@ impl World {
         // Assemble visible moving geometry before tracing this frame.
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let origin = if self.trace && !self.fast && eye.distance(focus) < 680. {
+            let origin = if tracing {
                 self.scene.refresh(
                     focus,
+                    sun,
                     &self.patches,
                     &self.models,
                     &self.districts,
@@ -1741,8 +1724,8 @@ impl World {
         let twilight = (self.lighting == 4) as u8 as f32;
         self.material.set_uniform("twilight", twilight);
         self.props.set_uniform("twilight", twilight);
-        self.material.set_uniform("sun", self.sun(t));
-        self.props.set_uniform("sun", self.sun(t));
+        self.material.set_uniform("sun", sun);
+        self.props.set_uniform("sun", sun);
         self.material.set_uniform("clock", t);
         self.material.set_uniform(
             "strongBorders",
@@ -1764,6 +1747,8 @@ impl World {
         self.props
             .set_uniform("fast", if self.fast { 1.0f32 } else { 0.0 });
         self.props.set_uniform("eye", eye);
+        self.props
+            .set_uniform("grassFocus", vec3(focus.x, eye.distance(focus), focus.z));
         self.props.set_uniform("clock", t);
         gl_use_material(&self.material);
 
@@ -1795,10 +1780,17 @@ impl World {
                 draw_mesh(m)
             }
         }
+        if !self.fast && eye.distance_squared(focus) < 155. * 155. {
+            if let Some((_, grass)) = &self.meadow {
+                for mesh in &grass.0 {
+                    draw_mesh(mesh);
+                }
+            }
+        }
         for m in &forts.0 {
             draw_mesh(m)
         }
-        for m in &ships.0 {
+        for m in wakes.0.iter().chain(&ships.0) {
             draw_mesh(m)
         }
         for &i in &atlas().capitals {
@@ -1853,10 +1845,10 @@ impl World {
         let glow = if self.lighting == 4 {
             1.
         } else {
-            ((0.38 - self.sun(t).y) * 2.).clamp(0., 0.62)
+            ((0.38 - sun.y) * 2.).clamp(0., 0.62)
         };
         self.ambience
-            .draw(&self.sources, camera, t, glow, self.fast);
+            .draw(&self.sources, camera, t, glow, sun, self.fast);
     }
 }
 
@@ -1871,30 +1863,26 @@ fn soldier(
     fwd: Vec3,
     side: Vec3,
     col: Color,
-    t: f32,
-    phase: f32,
+    pose: infantry::Pose,
     detailed: bool,
 ) {
     let mark = b.mark();
     if detailed {
-        infantry::guard(b, p, fwd, side, col, t, phase);
+        infantry::guard(b, p, fwd, side, col, pose);
         b.scale_since(mark, p, 2.);
         return;
     }
-    let base = p + Vec3::Y * ((t * 8. + phase).sin().abs() * 0.3);
+    let base = p + Vec3::Y * (pose.lift.abs() * 0.21) + fwd * pose.strike * 0.38;
     b.tower(base, 0.42, 0.36, 1.2, 4, rgb(0x3a3028));
     b.tower(base + Vec3::Y * 1.2, 0.62, 0.5, 1.4, 4, col);
     b.tower(base + Vec3::Y * 2.6, 0.34, 0.34, 0.55, 4, rgb(0xe8c39e));
     b.tower(base + Vec3::Y * 3.1, 0.44, 0., 0.55, 4, rgb(0x9aa0a8));
-    let s0 = base + side * 0.75 + Vec3::Y * 0.4;
-    let s1 = s0 + Vec3::Y * 4.1 + fwd * 0.9;
+    let lean = pose.spear(fwd);
+    let grip = base + side * 0.68 + Vec3::Y * 2.1 + fwd * (0.3 + pose.strike * 0.5);
+    let s0 = grip - lean * 1.76;
+    let s1 = grip + lean * 2.7;
     b.quad(s0, s0 + side * 0.14, s1 + side * 0.14, s1, rgb(0x5a3a26));
-    b.tri(
-        s1,
-        s1 + side * 0.14,
-        s1 + Vec3::Y * 0.7 + fwd * 0.15,
-        rgb(0xd6dbe0),
-    );
+    b.tri(s1, s1 + side * 0.14, s1 + lean * 0.6, rgb(0xd6dbe0));
     // Shield on the off-hand side.
     let sh = base - side * 0.7 + Vec3::Y * 1.3 + fwd * 0.2;
     b.quad(
@@ -1945,9 +1933,19 @@ impl Batch {
             rgb(0x573b38),
         );
     }
-    fn building(&mut self, p: Vec3, kind: usize, col: Color, close: bool) {
+    fn building(
+        &mut self,
+        p: Vec3,
+        kind: usize,
+        col: Color,
+        close: bool,
+        sources: &mut ambience::Sources,
+    ) {
         self.tower(p - Vec3::Y * 1.8, 5.1, 4.85, 2.2, 8, rgb(0xc3a779));
         let p = p + Vec3::Y * 0.46;
+        if kind == 0 && close {
+            sources.mills.push(village_art::mill_hub(p));
+        }
         match kind {
             0..=2 => village_art::building(self, p, kind, close),
             _ => {
@@ -1975,6 +1973,20 @@ impl Batch {
 mod art_tests {
     use super::*;
     #[test]
+    fn ship_pose_remains_rigid_and_follows_the_swell() {
+        for i in 0..120 {
+            let t = i as f32 / 15.;
+            let (p, tilt) = ship_pose(214., 143., t);
+            assert!((0.13..0.77).contains(&p.y));
+            let up = tilt * Vec3::Y;
+            assert!(up.y > 0.99);
+            let (near, _) = ship_pose(213.9, 143., t);
+            let (far, _) = ship_pose(214.1, 143., t);
+            let gradient = (far.y - near.y) / 0.2;
+            assert!((gradient + 0.5 * up.x / up.y).abs() < 0.001);
+        }
+    }
+    #[test]
     fn detailed_assets_fit_renderer_batches() {
         let heights = Heights(vec![2.; CW * CH]);
         let mut batch = Batch(vec![]);
@@ -1989,7 +2001,19 @@ mod art_tests {
             .chain(&sources.lamps)
             .all(|p| p.is_finite()));
         for k in 0..30 {
-            infantry::guard(&mut batch, p, Vec3::Z, Vec3::X, team(1), 0., k as f32);
+            infantry::guard(
+                &mut batch,
+                p,
+                Vec3::Z,
+                Vec3::X,
+                team(1),
+                infantry::Pose::at(0., k as f32, k % 2 == 0),
+            );
+        }
+        for close in [true, false] {
+            warship_art::draw(&mut batch, p, Vec3::Z, team(1), 0.4, close);
+            merchant_art::cog(&mut batch, p, Vec3::Z, -Vec3::X, team(2), 0.7, close);
+            batch.wake(p, Vec3::Z, 1.5);
         }
         assert!(batch.0.len() > 1);
         for mesh in batch.0 {

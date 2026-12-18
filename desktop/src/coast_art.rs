@@ -85,3 +85,31 @@ pub(super) fn outcrop(b: &mut Batch, p: Vec3, inland: Vec3, seed: i32) {
         );
     }
 }
+
+// Walkway, iron railing and mullions around the lighthouse lens.
+pub(super) fn gallery(b: &mut Batch, base: Vec3) {
+    let floor = base + Vec3::Y * 10.;
+    let iron = rgb(0x342d27);
+    b.tower(floor - Vec3::Y * 0.32, 1.26, 1.87, 0.32, 12, iron);
+    let radial = |k: usize| {
+        let a = k as f32 * std::f32::consts::TAU / 12.;
+        vec3(a.cos(), 0., a.sin())
+    };
+    for k in 0..12 {
+        let post = floor + radial(k) * 1.79;
+        let rail = post + Vec3::Y * 0.77;
+        hamlet::beam(b, post, rail, 0.039, iron);
+        hamlet::beam(
+            b,
+            rail,
+            floor + radial(k + 1) * 1.79 + Vec3::Y * 0.77,
+            0.04,
+            iron,
+        );
+        if k % 2 == 0 {
+            let frame = floor + radial(k) * 1.28;
+            hamlet::beam(b, frame, frame + Vec3::Y * 1.64, 0.066, iron);
+        }
+    }
+    b.tower(base + Vec3::Y * 13.1, 0.14, 0.04, 1.36, 5, iron);
+}

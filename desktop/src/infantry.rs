@@ -15,11 +15,60 @@ fn shaft(b: &mut Batch, a: Vec3, z: Vec3, r: f32, s: f32, c: Color) {
     }
 }
 
-pub(super) fn guard(b: &mut Batch, p: Vec3, fwd: Vec3, side: Vec3, col: Color, t: f32, phase: f32) {
-    let cycle = t * 7. + phase;
-    let walk = cycle.sin();
-    let bounce = walk.abs() * 0.083;
-    let at = |x: f32, y: f32, z: f32| p + side * x + Vec3::Y * (y + bounce) + fwd * z;
+#[derive(Clone, Copy)]
+pub(super) struct Pose {
+    pub stride: f32,
+    pub lift: f32,
+    pub strike: f32,
+    pub braced: bool,
+}
+impl Pose {
+    pub fn at(t: f32, phase: f32, braced: bool) -> Self {
+        let cycle = t * 7. + phase;
+        let strike = if braced {
+            (t * 4.6 + phase).cos().max(0.).powi(4)
+        } else {
+            0.
+        };
+        Self {
+            stride: if braced {
+                0.77 + strike * 0.42
+            } else {
+                cycle.sin()
+            },
+            lift: if braced { 0. } else { cycle.cos() },
+            strike,
+            braced,
+        }
+    }
+    pub fn spear(self, fwd: Vec3) -> Vec3 {
+        let tilt = if self.braced {
+            0.83 + self.strike * 0.7
+        } else {
+            0.14 + 0.055 * self.stride
+        };
+        Vec3::Y * tilt.cos() + fwd * tilt.sin()
+    }
+}
+
+pub(super) fn guard(b: &mut Batch, p: Vec3, fwd: Vec3, side: Vec3, col: Color, pose: Pose) {
+    let walk = pose.stride;
+    let bounce = if pose.braced {
+        -0.12 * pose.strike
+    } else {
+        walk.abs() * 0.083
+    };
+    let at = |x: f32, y: f32, z: f32| {
+        p + side * x + Vec3::Y * (y + bounce) + fwd * (z + pose.strike * y * 0.13)
+    };
+    let grip = |sign: f32| {
+        let reach = if sign > 0. {
+            0.46 * pose.strike
+        } else {
+            -0.13 * pose.strike
+        };
+        at(sign * 0.585, 2.02, 0.36 + reach - 0.08 * walk * sign)
+    };
     let steel = rgb(0x8c949a);
     let leather = rgb(0x462f26);
     let brass = rgb(0xc48c43);
@@ -27,7 +76,7 @@ pub(super) fn guard(b: &mut Batch, p: Vec3, fwd: Vec3, side: Vec3, col: Color, t
     for sign in [-1., 1.] {
         let foot = p
             + side * sign * 0.21
-            + Vec3::Y * (0.1 + 0.19 * (cycle.cos() * sign).max(0.))
+            + Vec3::Y * (0.1 + 0.19 * (pose.lift * sign).max(0.))
             + fwd * walk * sign * 0.38;
         let knee = at(sign * 0.21, 0.73, 0.16 + walk * sign * 0.19);
         shaft(b, at(sign * 0.19, 1.5, 0.), knee, 0.225, 0.155, mail);
@@ -49,8 +98,8 @@ pub(super) fn guard(b: &mut Batch, p: Vec3, fwd: Vec3, side: Vec3, col: Color, t
             leather,
         );
         let shoulder = at(sign * 0.46, 2.34, 0.);
-        let elbow = at(sign * 0.58, 1.93, -0.085);
-        let hand = at(sign * 0.585, 2.02, 0.36);
+        let hand = grip(sign);
+        let elbow = shoulder.lerp(hand, 0.49) - Vec3::Y * (0.27 - pose.strike * 0.16);
         shaft(b, shoulder, elbow, 0.19, 0.137, shade(col, 0.68));
         shaft(b, elbow, hand, 0.142, 0.09, steel);
         b.tower(shoulder - Vec3::Y * 0.12, 0.23, 0.11, 0.245, 9, steel);
@@ -78,13 +127,13 @@ pub(super) fn guard(b: &mut Batch, p: Vec3, fwd: Vec3, side: Vec3, col: Color, t
         at(0., 3.37, -0.51),
         col,
     );
-    let spear = at(0.6, 2.05, 0.37);
-    let lean = Vec3::Y + fwd * (0.14 + 0.045 * walk);
+    let spear = grip(1.);
+    let lean = pose.spear(fwd);
     let tip = spear + lean * 2.7;
     shaft(b, spear - lean * 1.83, tip, 0.044, 0.036, leather);
     shaft(b, tip, tip + lean * 0.46, 0.103, 0.0, steel);
     // Round wooden shield with brass edging, painted quarters and a steel boss.
-    let center = at(-0.6, 1.94, 0.53);
+    let center = grip(-1.) + fwd * 0.17 - Vec3::Y * 0.08;
     let rim = |i: usize| {
         let angle = i as f32 * std::f32::consts::TAU / 20.;
         side * angle.cos() + Vec3::Y * angle.sin()

@@ -19,7 +19,7 @@ vec3 haze(vec3 rgb,vec3 direction,float distanceToEye){
  float thickness=distanceToEye*(.000076+.00155*low)+low*.21*smoothstep(70.,560.,distanceToEye);
  return mix(rgb,air,1.-exp(-thickness));
 }
-vec3 shadeSurface(vec3 base,vec3 n,vec3 v,float roughness,float light,float ao){
+vec3 shadeSurface(vec3 base,vec3 n,vec3 v,float roughness,float light,vec3 ao){
  // Cook-Torrance with GGX distribution and Schlick visibility/Fresnel.
  vec3 h=normalize(v+sun);
  float nl=max(dot(n,sun),0.);

@@ -1,6 +1,6 @@
 {
   "name": "offensive-front",
-  "version": "1.10.0",
+  "version": "1.11.0",
   "description": "",
   "scripts": {
     "check:version": "node check-version.mjs",

@@ -4,7 +4,7 @@ use super::*;
 const OAK: u32 = 0x6b492c;
 const IRON: u32 = 0x424144;
 
-fn beam(b: &mut Batch, a: Vec3, end: Vec3, r: f32, wood: Color) {
+pub(super) fn beam(b: &mut Batch, a: Vec3, end: Vec3, r: f32, wood: Color) {
     let dir = (end - a).normalize();
     let across = dir.cross(Vec3::Y).normalize_or(Vec3::X) * r;
     let up = dir.cross(across);
@@ -21,7 +21,7 @@ fn beam(b: &mut Batch, a: Vec3, end: Vec3, r: f32, wood: Color) {
         wood,
     );
 }
-fn barrel(b: &mut Batch, p: Vec3) {
+pub(super) fn barrel(b: &mut Batch, p: Vec3) {
     let wood = rgb(0x986337);
     b.tower(p, 0.34, 0.42, 0.54, 12, wood);
     b.tower(p + Vec3::Y * 0.54, 0.42, 0.34, 0.54, 12, wood);
@@ -30,7 +30,7 @@ fn barrel(b: &mut Batch, p: Vec3) {
         b.tower(p + Vec3::Y * h, r, r, 0.055, 12, rgb(IRON));
     }
 }
-fn lantern(b: &mut Batch, p: Vec3) {
+pub(super) fn lantern(b: &mut Batch, p: Vec3) {
     let metal = rgb(IRON);
     let arm = Vec3::X * 0.57;
     let top = p + Vec3::Y * 3.25;
@@ -53,9 +53,9 @@ fn lantern(b: &mut Batch, p: Vec3) {
     }
 }
 
-fn tuft(b: &mut Batch, p: Vec3, k: i32) {
+fn tuft(b: &mut Batch, p: Vec3, k: i32, size: f32, meadow: bool) {
     let mark = b.mark();
-    let h = 0.22 + hash(k, 53) * 0.59;
+    let h = (0.22 + hash(k, 53) * 0.59) * size;
     let c = shade(
         rgb(if hash(k, 4) > 0.74 {
             0xb6a054
@@ -79,7 +79,8 @@ fn tuft(b: &mut Batch, p: Vec3, k: i32) {
     let mut i = 0;
     for (j, m) in b.0.iter_mut().enumerate().skip(mark.0) {
         for v in &mut m.vertices[if j == mark.0 { mark.1 } else { 0 }..] {
-            v.normal.w = 5.;
+            v.normal.w = if meadow { 6. } else { 5. };
+            v.uv.x = v.position.y - p.y;
             v.uv.y = if i % 3 == 2 { 1. } else { 0. };
             i += 1;
         }
@@ -198,12 +199,7 @@ pub(super) fn populate(
             roof,
             full,
         );
-        for (k, m) in b.0.iter_mut().enumerate().skip(start.0) {
-            for v in &mut m.vertices[if k == start.0 { start.1 } else { 0 }..] {
-                v.position = p + yaw * (v.position - p);
-                v.normal = (yaw * v.normal.truncate()).extend(v.normal.w);
-            }
-        }
+        b.rotate_since(start, p, yaw);
         if full && j % 2 == 0 {
             barrel(b, p + vec3(1.97, 0., 0.6));
         }
@@ -240,6 +236,7 @@ pub(super) fn populate(
             continue;
         }
         sources.shade.push((p, 3.5));
+        sources.orchard.push(p);
         b.pine(p, 4. + hash(j, 21) * 4., 0.76 + hash(j, 18) * 0.23);
     }
     if !full {
@@ -257,7 +254,63 @@ pub(super) fn populate(
         }
         let p = ground(x, z);
         if clear(p, 4.85) {
-            tuft(b, p - Vec3::Y * 0.052, k)
+            tuft(b, p - Vec3::Y * 0.052, k, 1., false)
         }
     }
+}
+
+// The field is snapped to a world grid, not the view. Rebuilding it never
+// reseeds a patch which is still visible. Avoid roads, plots and steep slopes.
+pub(super) fn meadow(world: &World, center: IVec2) -> Batch {
+    let mut batch = Batch(vec![]);
+    let terrain = atlas();
+    let streams = rivers();
+    let Some((ox, oz)) = world.origin else {
+        return batch;
+    };
+    let capitals: Vec<_> = terrain
+        .capitals
+        .iter()
+        .map(|&i| coord(i))
+        .filter(|c| (c.xz() - center.as_vec2()).length_squared() < 260. * 260.)
+        .collect();
+    for dz in -38..38 {
+        for dx in -38..38 {
+            let (x, z) = (center.x + dx * 2, center.y + dz * 2);
+            if x < 12 || z < 12 || x >= W as i32 - 12 || z >= H as i32 - 12 {
+                continue;
+            }
+            let seed = x + z * W as i32;
+            let p = vec3(
+                x as f32 + hash(seed, 57) * 2.,
+                0.,
+                z as f32 + hash(seed, 61) * 2.,
+            );
+            let i = tile(p);
+            let at = cell(i);
+            if terrain.base[at] == 255 || streams.strength[at] > 75 || world.heights.0[at] > 13. {
+                continue;
+            }
+            let u = (i % W).wrapping_sub(ox);
+            let v = (i / W).wrapping_sub(oz);
+            if u >= DETAIL || v >= DETAIL || world.local[(v * DETAIL + u) * 4 + 3] != 0 {
+                continue;
+            }
+            if capitals.iter().any(|&c| c.distance_squared(p) < 54. * 54.) {
+                continue;
+            }
+            let bank = streams.strength[at] > 12;
+            let patch = noise(p.x, p.z, 8.);
+            if !bank && patch < 0.48 + hash(seed, 82) * 0.3 {
+                continue;
+            }
+            let p = surface(&world.heights, p);
+            if p.y < 0.3 {
+                continue;
+            }
+            let size = if bank { 1.9 } else { 0.8 + 0.55 * patch };
+            tuft(&mut batch, p - Vec3::Y * 0.06, seed, size, true);
+        }
+    }
+    batch
 }

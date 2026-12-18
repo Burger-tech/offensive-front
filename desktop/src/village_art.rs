@@ -220,15 +220,14 @@ fn window(b: &mut Batch, p: Vec3, axis: Vec3, out: Vec3) {
     panel(b, p + out * 0.05, axis, 0.96, 0.1, rgb(0xc39d72));
 }
 
-fn farm(b: &mut Batch, p: Vec3, close: bool) {
+pub(super) fn mill_hub(p: Vec3) -> Vec3 {
+    p + vec3(-1.35, 4.78, 0.93)
+}
+
+pub(super) fn rotor(b: &mut Batch, hub: Vec3, phase: f32, close: bool) {
     let wood = rgb(0x795032);
-    let q = p + vec3(-1.35, -0.07, -1.05);
-    let sides = if close { 12 } else { 6 };
-    b.tower(q, 1.78, 1.32, 5., sides, rgb(0xffe6bc));
-    b.tower(q + Vec3::Y * 5., 1.7, 0.09, 2., sides, rgb(0xad4832));
-    let hub = q + vec3(0., 4.85, 1.98);
     for i in 0..4 {
-        let angle = 0.64 + i as f32 * std::f32::consts::FRAC_PI_2;
+        let angle = phase + i as f32 * std::f32::consts::FRAC_PI_2;
         let v = vec3(angle.cos(), angle.sin(), 0.);
         let across = vec3(-v.y, v.x, 0.);
         let tip = hub + v * 3.66;
@@ -256,6 +255,18 @@ fn farm(b: &mut Batch, p: Vec3, close: bool) {
                 b.quad(bar, end, end - v * 0.05, bar - v * 0.05, wood);
             }
         }
+    }
+}
+
+fn farm(b: &mut Batch, p: Vec3, close: bool) {
+    let wood = rgb(0x795032);
+    let q = p + vec3(-1.35, -0.07, -1.05);
+    let sides = if close { 12 } else { 6 };
+    b.tower(q, 1.78, 1.32, 5., sides, rgb(0xffe6bc));
+    b.tower(q + Vec3::Y * 5., 1.7, 0.09, 2., sides, rgb(0xad4832));
+    let hub = mill_hub(p);
+    if !close {
+        rotor(b, hub, 0.64, false);
     }
     // Two separate plots leave a clear path from the mill door.
     for (corner, width, length, rows) in [

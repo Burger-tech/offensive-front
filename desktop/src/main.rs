@@ -1389,6 +1389,15 @@ async fn main() {
         font.populate_font_cache(&chars, size);
     }
     let capture = std::env::var("FRONT_CAPTURE").ok();
+    let sequence = capture
+        .as_ref()
+        .is_some_and(|path| path.contains("{frame}"));
+    // Lock the animation clock for reproducible lighting and motion captures only.
+    let capture_time = capture
+        .as_ref()
+        .and_then(|_| std::env::var("FRONT_TIME").ok())
+        .and_then(|v| v.parse::<f32>().ok())
+        .filter(|t| t.is_finite() && *t >= 0.);
     // Test hook: fast-forward a bot-only match so mid-game visuals can be captured.
     if let Some(days) = std::env::var("FRONT_WARP")
         .ok()
@@ -1480,8 +1489,10 @@ async fn main() {
                 a.yaw = dx.atan2(dz) + 2.4;
             }
         }
+        let look = std::env::var("FRONT_LOOK").ok();
+        let fixture = look.as_deref().filter(|_| capture.is_some());
         // Photo fixture: a loaded cog anchored off a gently sloping beach.
-        if capture.is_some() && std::env::var("FRONT_LOOK").as_deref() == Ok("cog") {
+        if matches!(fixture, Some("cog" | "harbor")) {
             if let Some(&(p, _, _)) = world
                 .outcrops
                 .iter()
@@ -1504,14 +1515,38 @@ async fn main() {
                     earned: 0,
                     opened: 0,
                 });
+                if fixture == Some("harbor") {
+                    a.game.realms[1].ports.push(tile(p));
+                }
                 a.focus = coord(mid);
                 a.yaw = 0.72;
             }
         }
+        // Fixed broadside fixture: an actual battle isn't guaranteed after a bot warp.
+        if fixture == Some("broadside") {
+            if let Some(mid) = (W * 40..TILES - W * 40).step_by(53).find(|&i| {
+                (100..W - 100).contains(&(i % W))
+                    && (i - 36..=i + 36).all(|j| atlas().map[j] == 255)
+            }) {
+                for (id, at, target) in [(1, mid - 16, mid + 16), (2, mid + 16, mid - 16)] {
+                    a.game.realms[id].warships.push(Warship {
+                        route: vec![at - W, at],
+                        length: 1.,
+                        at: 1.,
+                        hp: if id == 1 { WARSHIP_HP } else { WARSHIP_HP / 3 },
+                        aim: Some(target),
+                        built: id as u64,
+                    });
+                }
+                a.focus = coord(mid);
+                a.yaw = 0.25;
+            }
+        }
         // Test hook: frame a front, a sea battle, a port or a merchant.
-        if let Ok(look) = std::env::var("FRONT_LOOK") {
+        if let Some(look) = look {
             let g = &a.game;
             let spot = match look.as_str() {
+                "broadside" | "cog" | "harbor" => None,
                 "outcrop" => world
                     .outcrops
                     .iter()
@@ -1605,6 +1640,7 @@ async fn main() {
         .and_then(|f| f.parse().ok())
         .unwrap_or(4);
     let (mut elapsed, mut refresh, mut ping, mut frame, mut end) = (0., 1., 0., 0, 0);
+    let mut capture_start = None;
     let vignette = {
         let n = 128;
         let mut px = Vec::with_capacity(n * n * 4);
@@ -1834,16 +1870,15 @@ async fn main() {
         .to_vec();
         clear_background(rgb(0x9fc4dc));
         set_default_camera();
-        world.draw_sky(&camera, &mut sky, get_time() as f32);
+        let render_time = if sequence {
+            capture_time.unwrap_or(0.) + frame as f32 / 24.
+        } else {
+            capture_time.unwrap_or_else(|| get_time() as f32)
+        };
+        world.draw_sky(&camera, &mut sky, render_time);
         set_camera(&camera);
         world.photo = photo || a.panel == 7;
-        world.draw(
-            get_time() as f32,
-            &a.game,
-            &camera,
-            a.lerp.min(1.),
-            &a.armies,
-        );
+        world.draw(render_time, &a.game, &camera, a.lerp.min(1.), &a.armies);
         a.hover = if a.panel == 0 && a.drag.is_none() {
             a.ray(&camera)
         } else {
@@ -1900,8 +1935,33 @@ async fn main() {
             }
         }
         if let Some(path) = &capture {
-            if frame == shot {
-                get_screen_data().export_png(path);
+            // Exclude initial shader compilation and PNG encoding. Read back at
+            // both ends so queued GPU work is included in the measured time.
+            const WARMUP: i32 = 4;
+            if sequence {
+                let file = path.replace("{frame}", &format!("{frame:05}"));
+                if std::path::Path::new(&file).exists() {
+                    eprintln!("Stopping capture: {file} already exists");
+                    break;
+                }
+                get_screen_data().export_png(&file);
+                if frame >= shot {
+                    break;
+                }
+            } else if frame == WARMUP && shot > WARMUP {
+                drop(get_screen_data());
+                capture_start = Some(get_time());
+            } else if frame == shot {
+                let image = get_screen_data();
+                if let Some(start) = capture_start {
+                    let count = shot - WARMUP;
+                    let ms = 1000. * (get_time() - start) / f64::from(count);
+                    eprintln!(
+                        "Capture: {count} frames, {ms:.2} ms/frame, {:.1} FPS",
+                        1000. / ms
+                    );
+                }
+                image.export_png(path);
                 break;
             }
         }

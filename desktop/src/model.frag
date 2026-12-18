@@ -9,7 +9,9 @@ uniform vec3 eye;
 uniform sampler2D Pine;
 uniform sampler2D Oak;
 uniform float fast;
+uniform float clock;
 // LIGHTING
+// ATMOSPHERE
 // RAY_FUNCTIONS
 void main(){
  vec3 v=normalize(eye-point);
@@ -17,7 +19,34 @@ void main(){
  vec3 base=tint;
  float night=max(twilight,1.-smoothstep(.08,.32,sun.y));
  vec3 emission=vec3(0.);
- if(kind< -1.5){
+ if(kind< -3.5){
+  // Thin linen transmits warm light through both faces. Roll the strips
+  // between stitched seams to break up the flat triangular highlights.
+  float detail=1.-smoothstep(64.,155.,distance(point,eye));
+  float panel=fract(uv.x*1.32+.025*sin(uv.y*2.3+clock*1.7));
+  float stitch=1.-smoothstep(.01,.05,min(panel,1.-panel));
+  float fold=cos(6.28318*panel);
+  float diffuse=abs(dot(n,sun));
+  float through=pow(max(0.,dot(-v,sun)),3.);
+  vec3 fabric=base*(vec3(.61,.66,.73)+sunlightColor()*(.35*diffuse+.31*through));
+  fabric*=1.-detail*(.13*stitch+.036*fold);
+  gl_FragColor=vec4(haze(blueHour(fabric),-v,distance(point,eye)),1.);
+  return;
+ }else if(kind< -2.5){
+  // Intersecting bow waves, with broken foam streaming aft between them.
+  float x=abs(uv.x),y=uv.y;
+  float trail=1.-smoothstep(12.,36.,y);
+  float phase=y-clock*6.;
+  float curl=sin(phase*1.7+uv.x*.8)+.5*sin(phase*3.2-uv.x*2.);
+  float crest=abs(x-.36*y-.24*curl);
+  float froth=1.-smoothstep(.08,.95,crest);
+  froth+=.68*smoothstep(10.,16.,y)*(1.-smoothstep(0.,5.,x))*smoothstep(-.6,.9,curl);
+  float bubbles=fract(sin(dot(floor(vec2(uv.x,phase)*5.),vec2(12.9898,78.233)))*43758.5453);
+  if(froth*trail<.17+.68*bubbles) discard;
+  vec3 foam=mix(vec3(.27,.68,.72),vec3(.94,1.,1.),froth*trail);
+  gl_FragColor=vec4(haze(blueHour(foam),-v,distance(point,eye)),1.);
+  return;
+ }else if(kind< -1.5){
   vec2 d=abs(uv-vec2(.29,.5));
   float diamond=d.x/.15+d.y/.345;
   float gold=max(1.-smoothstep(.95,1.04,diamond),1.-smoothstep(.042,.057,min(uv.y,1.-uv.y)));
@@ -73,9 +102,11 @@ void main(){
   return;
  }
  if(kind>1.5 && kind<3.5) base*=vec3(.97,1.16,1.36);
- float light=1.;
- if(dist<560. && kind<3.5 && dot(n,sun)>.0) light=sunlight(point+n*.48,sun);
- vec3 color=shadeSurface(base,n,v,rough,light,ao);
+ float light=cloudLightAt(point);
+ if(dist<560. && kind<3.5 && dot(n,sun)>.0) light*=sunlight(point+n*.48,sun);
+ vec3 ambient=vec3(ao);
+ if(dist<560. && kind<3.5)ambient*=indirect(point+n*.48,n);
+ vec3 color=shadeSurface(base,n,v,rough,light,ambient);
  color+=transmission*vec3(1.,.83,.28)*max(dot(-v,sun),.0);
  color=blueHour(color)+emission;
  gl_FragColor=vec4(haze(color,-v,dist),1.);
